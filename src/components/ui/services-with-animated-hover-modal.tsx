@@ -110,14 +110,17 @@ export function ProjectsHoverModal() {
             >
               <div className="flex items-start justify-between gap-4">
                 <div className="min-w-0">
-                  <h3 className="text-2xl sm:text-[30px] font-medium tracking-tight leading-[1.15] text-zinc-900">
+                  <h3
+                    className="text-[26px] sm:text-[32px] font-normal tracking-tight leading-[1.15] text-zinc-900"
+                    style={{ fontFamily: "var(--font-editorial)" }}
+                  >
                     {project.title}
                     {project.badge === "yc-s26" ? (
-                      <span className="ml-2.5 inline-block align-middle text-base">
+                      <span className="ml-2.5 inline-block align-middle font-sans text-base">
                         <YCBadge />
                       </span>
                     ) : project.tag || project.liveStars ? (
-                      <sup className="ml-1.5 text-[0.4em] font-normal tabular-nums text-zinc-400">
+                      <sup className="ml-1.5 font-mono text-[0.4em] font-normal tabular-nums text-zinc-400">
                         {tagFor(project)}
                       </sup>
                     ) : null}
