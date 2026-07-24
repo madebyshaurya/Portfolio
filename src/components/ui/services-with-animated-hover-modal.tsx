@@ -4,28 +4,32 @@ import gsap from "gsap"
 import { motion } from "motion/react"
 import Image from "next/image"
 import { useEffect, useRef, useState } from "react"
+import { useStars } from "@/hooks/use-stars"
 
 interface ProjectItem {
   image: string
   title: string
   description: string
-  tag: string
+  tag?: string
+  badge?: "yc-s26"
+  liveStars?: boolean
   href: string
 }
 
 const projects: ProjectItem[] = [
   {
-    image: "/projects/esprit.png",
-    title: "Esprit",
-    description: "autonomous AI pentesting agents",
-    tag: "Current",
-    href: "https://esprit.dev",
+    image: "/projects/trident.png",
+    title: "Trident",
+    description: "autonomous cybersecurity agents",
+    badge: "yc-s26",
+    href: "https://tridentsecurity.io",
   },
   {
     image: "/projects/spendsmart.png",
     title: "SpendSmart",
     description: "open-source ios expense tracker — 1.5m+ views on twitter",
     tag: "549 ★",
+    liveStars: true,
     href: "https://github.com/madebyshaurya/SpendSmart",
   },
   {
@@ -43,6 +47,17 @@ const projects: ProjectItem[] = [
     href: "#",
   },
 ]
+
+function YCBadge() {
+  return (
+    <span className="inline-flex shrink-0 items-center gap-1 rounded-full border border-zinc-200 bg-zinc-50 py-0.5 pl-1 pr-2 text-[11px] font-medium leading-none text-zinc-500">
+      <span className="flex h-3.5 w-3.5 items-center justify-center rounded-[3px] bg-[#ff6600] text-[9px] font-bold leading-none text-white">
+        Y
+      </span>
+      S26
+    </span>
+  )
+}
 
 const modalAnimation = {
   closed: {
@@ -62,6 +77,7 @@ export function ProjectsHoverModal() {
   const [modal, setModal] = useState({ active: false, index: 0 })
   const containerRef = useRef<HTMLDivElement>(null)
   const [isMobile, setIsMobile] = useState(false)
+  const stars = useStars()
 
   useEffect(() => {
     const check = () => setIsMobile(window.innerWidth < 768)
@@ -69,6 +85,9 @@ export function ProjectsHoverModal() {
     window.addEventListener("resize", check)
     return () => window.removeEventListener("resize", check)
   }, [])
+
+  const tagFor = (project: ProjectItem) =>
+    project.liveStars ? `${stars.toLocaleString()} ★` : project.tag ?? ""
 
   return (
     <section className="relative w-full">
@@ -93,22 +112,30 @@ export function ProjectsHoverModal() {
                   <h3 className="text-base font-medium text-zinc-900 shrink-0">
                     {project.title}
                   </h3>
+                  {project.badge === "yc-s26" ? (
+                    <span className="self-center">
+                      <YCBadge />
+                    </span>
+                  ) : null}
                   <span className="text-sm text-zinc-400 truncate">
                     {project.description}
                   </span>
                 </div>
                 <span className="text-xs text-zinc-400 tabular-nums shrink-0 ml-4">
-                  {project.tag}
+                  {tagFor(project)}
                 </span>
               </div>
               {/* Mobile layout */}
               <div className="sm:hidden">
-                <div className="flex items-center justify-between">
-                  <h3 className="text-base font-medium text-zinc-900">
-                    {project.title}
-                  </h3>
-                  <span className="text-xs text-zinc-400 tabular-nums">
-                    {project.tag}
+                <div className="flex items-center justify-between gap-3">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <h3 className="text-base font-medium text-zinc-900 shrink-0">
+                      {project.title}
+                    </h3>
+                    {project.badge === "yc-s26" ? <YCBadge /> : null}
+                  </div>
+                  <span className="text-xs text-zinc-400 tabular-nums shrink-0">
+                    {tagFor(project)}
                   </span>
                 </div>
                 <p className="text-sm text-zinc-400 mt-1">

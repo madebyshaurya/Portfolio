@@ -10,7 +10,7 @@ export function LiveClock() {
   useEffect(() => {
     function tick() {
       const now = new Intl.DateTimeFormat("en-US", {
-        timeZone: "America/Toronto",
+        timeZone: "America/Los_Angeles",
         hour: "2-digit",
         minute: "2-digit",
         second: "2-digit",
@@ -39,7 +39,7 @@ export function LiveClock() {
         <span className="relative inline-flex rounded-full h-2 w-2 bg-emerald-500" />
       </span>
       <span className="text-sm text-zinc-500">
-        toronto{" "}
+        san francisco{" "}
       </span>
       <span
         className="text-sm text-zinc-900 tabular-nums inline-flex"

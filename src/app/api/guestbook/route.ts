@@ -1,8 +1,10 @@
-import { auth } from "@/auth";
 import { Redis } from "@upstash/redis";
-import BadWordsNext from "bad-words-next";
-import en from "bad-words-next/lib/en";
 import { NextResponse } from "next/server";
+import {
+  checkGuestbook,
+  MESSAGE_MAX,
+  NAME_MAX,
+} from "@/lib/guestbook-filter";
 
 const redis = new Redis({
   url: process.env.KV_REST_API_URL!,
@@ -10,103 +12,24 @@ const redis = new Redis({
 });
 
 const HASH_KEY = "guestbook:entries";
-const BLOCKED_PATTERNS = [
-  /\bn[i1!|l]+g+([ea3@]+|er|a)\b/i,
-  /\bf[a4@]+g+\b/i,
-];
-const badWords = new BadWordsNext({ data: en });
-const ADMIN_USERNAMES = new Set(["madebyshaurya"]);
-const ADMIN_NAMES = new Set(["shaurya gupta"]);
+const RATE_KEY_PREFIX = "guestbook:rate:";
+const MIN_POST_INTERVAL_MS = 30_000;
+const MAX_SIGNATURE_BYTES = 250_000;
+const SIGNATURE_TEXT_MAX = 48;
 
 interface GuestbookEntry {
   id: string;
-  username: string;
-  avatar: string;
+  name?: string;
   message: string;
   createdAt: string;
-  authorKey?: string;
   signature?: string;
   signatureText?: string;
 }
 
-interface GuestbookResponseEntry extends Omit<GuestbookEntry, "authorKey"> {
-  canManage: boolean;
-}
-
-const MIN_POST_INTERVAL_MS = 30_000;
-const DUPLICATE_WINDOW_MS = 10 * 60_000;
-
-function getAuthorKey(user: { name?: string | null; email?: string | null }) {
-  return (user.email || user.name || "anonymous").toLowerCase();
-}
-
-function getUsername(user: { username?: string | null }) {
-  return user.username?.toLowerCase() || "";
-}
-
-function isAdminUser(user: { username?: string | null }) {
-  return ADMIN_USERNAMES.has(getUsername(user));
-}
-
-function isAdminSession(user: {
-  username?: string | null;
-  name?: string | null;
-  email?: string | null;
-}) {
-  const authorKey = getAuthorKey(user);
-  const normalizedName = user.name?.toLowerCase() || "";
-
-  return (
-    isAdminUser(user) ||
-    ADMIN_NAMES.has(normalizedName) ||
-    ADMIN_NAMES.has(authorKey)
-  );
-}
-
-function canManageEntry(
-  entry: GuestbookEntry,
-  viewerKey: string,
-  viewerName?: string | null,
-  viewerIsAdmin = false
-) {
-  if (!viewerKey) return false;
-  if (viewerIsAdmin) return true;
-  return (
-    entry.authorKey === viewerKey ||
-    (!entry.authorKey &&
-      (entry.username.toLowerCase() === viewerKey ||
-        (!!viewerName && entry.username.toLowerCase() === viewerName.toLowerCase())))
-  );
-}
-
-function validatePayload(message: unknown, signature: unknown, signatureText: unknown) {
-  const normalizedMessage = typeof message === "string" ? message.trim() : "";
-
-  if (typeof message !== "string" || normalizedMessage.length === 0) {
-    return { error: "Message required", status: 400 as const };
-  }
-  if (
-    badWords.check(normalizedMessage) ||
-    BLOCKED_PATTERNS.some((pattern) => pattern.test(normalizedMessage))
-  ) {
-    return { error: "That note can't be posted.", status: 400 as const };
-  }
-  if (
-    signature !== undefined &&
-    (typeof signature !== "string" ||
-      !/^data:image\/[a-zA-Z0-9.+-]+;base64,/.test(signature) ||
-      signature.length > 250_000)
-  ) {
-    return { error: "Invalid signature", status: 400 as const };
-  }
-  if (
-    signatureText !== undefined &&
-    (typeof signatureText !== "string" || signatureText.trim().length > 48)
-  ) {
-    return { error: "Invalid signature text", status: 400 as const };
-  }
-
-  return { normalizedMessage };
+function getClientIp(req: Request): string {
+  const forwarded = req.headers.get("x-forwarded-for");
+  if (forwarded) return forwarded.split(",")[0].trim();
+  return req.headers.get("x-real-ip")?.trim() || "unknown";
 }
 
 async function readEntries(): Promise<GuestbookEntry[]> {
@@ -121,21 +44,8 @@ async function readEntries(): Promise<GuestbookEntry[]> {
 
 export async function GET() {
   try {
-    const session = await auth();
-    const viewerKey = session?.user ? getAuthorKey(session.user) : "";
-    const viewerName = session?.user?.name || "";
-    const viewerIsAdmin = session?.user ? isAdminSession(session.user) : false;
     const entries = await readEntries();
-    const response: GuestbookResponseEntry[] = entries.map(({ authorKey, ...entry }) => ({
-      ...entry,
-      canManage: canManageEntry(
-        { ...entry, authorKey },
-        viewerKey,
-        viewerName,
-        viewerIsAdmin
-      ),
-    }));
-    return NextResponse.json(response);
+    return NextResponse.json(entries);
   } catch (error) {
     console.error("Guestbook GET failed", error);
     return NextResponse.json(
@@ -147,157 +57,70 @@ export async function GET() {
 
 export async function POST(req: Request) {
   try {
-    const session = await auth();
-    if (!session?.user) {
-      return NextResponse.json({ error: "Not authenticated" }, { status: 401 });
-    }
+    const { message, name, signature, signatureText } = await req.json();
 
-    const { message, signature, signatureText } = await req.json();
-    const authorName = session.user.name || session.user.email || "anonymous";
-    const authorKey = getAuthorKey(session.user);
-    const viewerName = session.user.name || "";
-    const viewerIsAdmin = isAdminSession(session.user);
-    const validation = validatePayload(message, signature, signatureText);
-    if ("error" in validation) {
-      return NextResponse.json({ error: validation.error }, { status: validation.status });
+    if (typeof message !== "string") {
+      return NextResponse.json({ error: "Message required" }, { status: 400 });
     }
-    const { normalizedMessage } = validation;
+    const safeName = typeof name === "string" ? name : "";
 
-    const entries = await readEntries();
-    const latestByAuthor = entries.find(
-      (entry) => canManageEntry(entry, authorKey, viewerName, viewerIsAdmin)
-    );
+    // Same gate the client runs, as a server-side backstop.
+    if (checkGuestbook(message, safeName)) {
+      return NextResponse.json(
+        { error: "That note can't be posted." },
+        { status: 400 }
+      );
+    }
 
     if (
-      latestByAuthor &&
-      Date.now() - new Date(latestByAuthor.createdAt).getTime() < MIN_POST_INTERVAL_MS
+      signature !== undefined &&
+      (typeof signature !== "string" ||
+        !/^data:image\/[a-zA-Z0-9.+-]+;base64,/.test(signature) ||
+        signature.length > MAX_SIGNATURE_BYTES)
     ) {
+      return NextResponse.json({ error: "Invalid signature" }, { status: 400 });
+    }
+    if (
+      signatureText !== undefined &&
+      (typeof signatureText !== "string" ||
+        signatureText.trim().length > SIGNATURE_TEXT_MAX)
+    ) {
+      return NextResponse.json(
+        { error: "Invalid signature text" },
+        { status: 400 }
+      );
+    }
+
+    // Rate limit by IP since there are no accounts.
+    const rateKey = `${RATE_KEY_PREFIX}${getClientIp(req)}`;
+    const recentlyPosted = await redis.get(rateKey);
+    if (recentlyPosted) {
       return NextResponse.json(
         { error: "Please wait a bit before posting again." },
         { status: 429 }
       );
     }
 
-    const duplicate = entries.find(
-      (entry) =>
-        canManageEntry(entry, authorKey, viewerName, viewerIsAdmin) &&
-        entry.message.trim().toLowerCase() === normalizedMessage.toLowerCase() &&
-        Date.now() - new Date(entry.createdAt).getTime() < DUPLICATE_WINDOW_MS
-    );
-
-    if (duplicate) {
-      return NextResponse.json(
-        { error: "That note was already posted recently." },
-        { status: 409 }
-      );
-    }
-
     const entry: GuestbookEntry = {
-      id: Date.now().toString(36),
-      username: authorName,
-      avatar: session.user.image || "",
-      message: normalizedMessage.slice(0, 200),
+      id: `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`,
+      name: safeName.trim().slice(0, NAME_MAX) || undefined,
+      message: message.trim().slice(0, MESSAGE_MAX),
       createdAt: new Date().toISOString(),
-      authorKey,
-      signature: signature || undefined,
-      signatureText: signatureText?.trim() || undefined,
+      signature: typeof signature === "string" ? signature : undefined,
+      signatureText:
+        typeof signatureText === "string" && signatureText.trim().length > 0
+          ? signatureText.trim()
+          : undefined,
     };
 
     await redis.hset(HASH_KEY, { [entry.id]: entry });
+    await redis.set(rateKey, Date.now(), { px: MIN_POST_INTERVAL_MS });
 
     return NextResponse.json(entry, { status: 201 });
   } catch (error) {
     console.error("Guestbook POST failed", error);
     return NextResponse.json(
       { error: "Couldn't post note right now." },
-      { status: 500 }
-    );
-  }
-}
-
-export async function PUT(req: Request) {
-  try {
-    const session = await auth();
-    if (!session?.user) {
-      return NextResponse.json({ error: "Not authenticated" }, { status: 401 });
-    }
-
-    const { id, message, signature, signatureText } = await req.json();
-    if (!id || typeof id !== "string") {
-      return NextResponse.json({ error: "Missing note id" }, { status: 400 });
-    }
-
-    const validation = validatePayload(message, signature, signatureText);
-    if ("error" in validation) {
-      return NextResponse.json({ error: validation.error }, { status: validation.status });
-    }
-
-    const existing = await redis.hget<GuestbookEntry>(HASH_KEY, id);
-    if (!existing) {
-      return NextResponse.json({ error: "Note not found" }, { status: 404 });
-    }
-
-    const authorKey = getAuthorKey(session.user);
-    const viewerName = session.user.name || "";
-    const viewerIsAdmin = isAdminSession(session.user);
-    if (!canManageEntry(existing, authorKey, viewerName, viewerIsAdmin)) {
-      return NextResponse.json({ error: "You can't edit this note." }, { status: 403 });
-    }
-
-    const updated: GuestbookEntry = {
-      ...existing,
-      message: validation.normalizedMessage.slice(0, 200),
-      signature: typeof signature === "string" && signature.length > 0 ? signature : undefined,
-      signatureText:
-        typeof signatureText === "string" && signatureText.trim().length > 0
-          ? signatureText.trim()
-          : undefined,
-      authorKey,
-    };
-
-    await redis.hset(HASH_KEY, { [id]: updated });
-
-    return NextResponse.json(updated);
-  } catch (error) {
-    console.error("Guestbook PUT failed", error);
-    return NextResponse.json(
-      { error: "Couldn't update note right now." },
-      { status: 500 }
-    );
-  }
-}
-
-export async function DELETE(req: Request) {
-  try {
-    const session = await auth();
-    if (!session?.user) {
-      return NextResponse.json({ error: "Not authenticated" }, { status: 401 });
-    }
-
-    const { id } = await req.json();
-    if (!id || typeof id !== "string") {
-      return NextResponse.json({ error: "Missing note id" }, { status: 400 });
-    }
-
-    const existing = await redis.hget<GuestbookEntry>(HASH_KEY, id);
-    if (!existing) {
-      return NextResponse.json({ error: "Note not found" }, { status: 404 });
-    }
-
-    const authorKey = getAuthorKey(session.user);
-    const viewerName = session.user.name || "";
-    const viewerIsAdmin = isAdminSession(session.user);
-    if (!canManageEntry(existing, authorKey, viewerName, viewerIsAdmin)) {
-      return NextResponse.json({ error: "You can't delete this note." }, { status: 403 });
-    }
-
-    await redis.hdel(HASH_KEY, id);
-
-    return NextResponse.json({ ok: true });
-  } catch (error) {
-    console.error("Guestbook DELETE failed", error);
-    return NextResponse.json(
-      { error: "Couldn't delete note right now." },
       { status: 500 }
     );
   }

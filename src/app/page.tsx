@@ -10,6 +10,7 @@ import { ProjectsHoverModal } from "@/components/ui/services-with-animated-hover
 import { LinkPreview } from "@/components/ui/link-preview";
 import { LiveClock } from "@/components/live-clock";
 import { LiveAge } from "@/components/live-age";
+import { useStars } from "@/hooks/use-stars";
 import { TextHighlighter } from "@/components/fancy/text/text-highlighter";
 import TextRotate from "@/components/fancy/text/text-rotate";
 import PixelateSvgFilter from "@/components/fancy/filter/pixelate-svg-filter";
@@ -77,6 +78,7 @@ export default function Home() {
   const cardRef = useRef<HTMLDivElement>(null);
 
   const { cursors, presence, toasts } = useLiveCursors(cardRef);
+  const stars = useStars();
 
   useMotionValueEvent(pixelSize, "change", (latest) => {
     setSize(latest);
@@ -123,8 +125,15 @@ export default function Home() {
               </div>
             </div>
             <p className="mt-4 max-w-md text-sm leading-relaxed text-zinc-500">
-              <LiveAge />, toronto. i build ios apps and ship things on the internet.
-              started coding at 9. been at it for a while.
+              <LiveAge />, toronto, building autonomous cybersecurity agents @{" "}
+              <a
+                href="https://tridentsecurity.io"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="font-medium text-zinc-900 underline decoration-zinc-300 underline-offset-2 transition-colors duration-200 hover:decoration-zinc-900"
+              >
+                Trident
+              </a>
             </p>
           </motion.div>
 
@@ -207,7 +216,8 @@ export default function Home() {
                     spendsmart
                   </TextHighlighter>
                 </LinkPreview>{" "}
-                got 1.5m+ views on twitter. 549 stars on github.
+                got 1.5m+ views on twitter. {stars.toLocaleString()} stars on
+                github.
               </li>
               <li>
                 — been to apple park, a bunch of hackathons, and one yc event.
