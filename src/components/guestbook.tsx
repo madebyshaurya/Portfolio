@@ -14,6 +14,7 @@ import { Tilt } from "@/components/motion-primitives/tilt"
 import {
   checkMessage,
   checkName,
+  checkSignatureText,
   MESSAGE_MAX,
   NAME_MAX,
 } from "@/lib/guestbook-filter"
@@ -31,7 +32,7 @@ interface GuestbookEntry {
 
 type SignatureMode = "draw" | "type" | "upload"
 type ComposerStep = "compose" | "preview"
-type ShakeField = "message" | "name" | null
+type ShakeField = "message" | "name" | "signature" | null
 
 function timeAgo(dateStr: string) {
   const days = Math.floor((Date.now() - new Date(dateStr).getTime()) / 86400000)
@@ -261,6 +262,10 @@ export function Guestbook() {
   const goToPreview = () => {
     if (checkName(name)) {
       triggerShake("name")
+      return
+    }
+    if (signatureMode === "type" && checkSignatureText(typedSignature)) {
+      triggerShake("signature")
       return
     }
     setComposerStep("preview")
@@ -540,7 +545,14 @@ export function Guestbook() {
                     ) : null}
 
                     {signatureMode === "type" ? (
-                      <div className="mt-4 rounded-[20px] border border-zinc-200 bg-white px-4 py-3">
+                      <div
+                        onAnimationEnd={() => setShakeField(null)}
+                        className={`mt-4 rounded-[20px] border bg-white px-4 py-3 ${
+                          shakeField === "signature"
+                            ? "animate-shake border-red-300"
+                            : "border-zinc-200"
+                        }`}
+                      >
                         <input
                           type="text"
                           value={typedSignature}
