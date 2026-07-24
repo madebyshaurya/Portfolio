@@ -1,6 +1,7 @@
 "use client"
 
 import { useRef, useState, useEffect, useCallback } from "react"
+import { useReducedMotion } from "motion/react"
 import SignaturePad from "signature_pad"
 import confetti from "canvas-confetti"
 import { ChevronLeft, ChevronRight, PenLine, Type, Upload, RotateCcw, X } from "lucide-react"
@@ -69,6 +70,7 @@ export function Guestbook() {
   const [composerPosition, setComposerPosition] = useState({ top: 0, left: 0 })
   const [errorMessage, setErrorMessage] = useState("")
   const [shakeField, setShakeField] = useState<ShakeField>(null)
+  const prefersReduced = useReducedMotion() ?? false
 
   useEffect(() => {
     fetch("/api/guestbook")
@@ -303,6 +305,8 @@ export function Guestbook() {
           .then((data: GuestbookEntry[]) => setEntries(data))
           .catch(() => {})
 
+        // reduced-motion: skip the celebratory confetti
+        if (prefersReduced) return
         const confettiPalette = ["#18181b", "#52525b", "#a1a1aa", "#e4e4e7"]
         confetti({
           particleCount: 28,
@@ -706,7 +710,7 @@ export function Guestbook() {
             return (
               <div
                 key={entry.id}
-                className="relative w-[300px] shrink-0 overflow-hidden rounded-2xl border border-zinc-100 bg-zinc-50/60 p-5 shadow-[inset_0_1px_0_rgba(255,255,255,0.45)]"
+                className="relative w-[300px] shrink-0 overflow-hidden rounded-2xl border border-zinc-100 bg-zinc-50/60 p-5 shadow-[inset_0_1px_0_rgba(255,255,255,0.45)] transition-all duration-300 ease-out hover:-translate-y-0.5 hover:border-zinc-200 hover:shadow-[0_6px_20px_rgba(0,0,0,0.05)]"
               >
                 <div className="flex items-start justify-between gap-2">
                   <div className="flex items-center gap-2 min-w-0">

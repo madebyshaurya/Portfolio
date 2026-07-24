@@ -2,6 +2,7 @@
 
 import { useMemo } from "react"
 import { motion, AnimatePresence } from "motion/react"
+import { EASE_OUT } from "@/lib/motion"
 
 interface PresenceCountry {
   code: string
@@ -40,7 +41,7 @@ export function Presence({ count, countries, toasts }: PresenceProps) {
     <div className="relative">
       <motion.div
         layout
-        transition={{ layout: { duration: 0.3, ease: [0.23, 1, 0.32, 1] } }}
+        transition={{ layout: { duration: 0.3, ease: EASE_OUT } }}
         className="relative inline-flex cursor-default items-center gap-2 rounded-full border border-zinc-200/80 bg-white/92 px-3 py-2 shadow-[0_1px_3px_rgba(0,0,0,0.04),0_1px_2px_rgba(0,0,0,0.02)] backdrop-blur-sm"
       >
         <span className="relative flex h-1.5 w-1.5 shrink-0">
@@ -54,7 +55,7 @@ export function Presence({ count, countries, toasts }: PresenceProps) {
             initial={{ opacity: 0, y: 4, filter: "blur(2px)" }}
             animate={{ opacity: 1, y: 0, filter: "blur(0px)" }}
             exit={{ opacity: 0, y: -4, filter: "blur(2px)" }}
-            transition={{ duration: 0.22, ease: [0.23, 1, 0.32, 1] }}
+            transition={{ duration: 0.22, ease: EASE_OUT }}
             className="text-xs tabular-nums font-medium text-zinc-600"
           >
             {count} online
@@ -90,14 +91,14 @@ export function Presence({ count, countries, toasts }: PresenceProps) {
                 y: 0,
                 scale: 1,
                 filter: "blur(0px)",
-                transition: { duration: 0.28, ease: [0.23, 1, 0.32, 1] },
+                transition: { duration: 0.28, ease: EASE_OUT },
               }}
               exit={{
                 opacity: 0,
                 y: -2,
                 scale: 0.98,
                 filter: "blur(2px)",
-                transition: { duration: 0.18, ease: [0.23, 1, 0.32, 1] },
+                transition: { duration: 0.18, ease: EASE_OUT },
               }}
               className="whitespace-nowrap rounded-full border border-zinc-100 bg-white/95 px-3 py-1.5 shadow-[0_1px_3px_rgba(0,0,0,0.04),0_1px_2px_rgba(0,0,0,0.02)] backdrop-blur-sm"
             >

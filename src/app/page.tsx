@@ -1,7 +1,13 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { animate, useMotionValue, useMotionValueEvent } from "motion/react";
+import {
+  animate,
+  useMotionValue,
+  useMotionValueEvent,
+  useReducedMotion,
+} from "motion/react";
+import { EASE_OUT, DURATION } from "@/lib/motion";
 import { Footer } from "@/components/footer";
 import { MixedFontName } from "@/components/mixed-font-name";
 import { Presence } from "@/components/presence";
@@ -61,15 +67,22 @@ function RotatingQuotes() {
   );
 }
 
-const stagger = (i: number) => ({
-  initial: { opacity: 0, transform: "translateY(6px)" },
-  animate: { opacity: 1, transform: "translateY(0px)" },
-  transition: {
-    delay: 0.1 + i * 0.08,
-    duration: 0.5,
-    ease: [0.23, 1, 0.32, 1] as const,
-  },
-});
+const stagger = (i: number, reduce = false) =>
+  reduce
+    ? {
+        initial: { opacity: 0 },
+        animate: { opacity: 1 },
+        transition: { duration: 0.001 },
+      }
+    : {
+        initial: { opacity: 0, y: 10, filter: "blur(6px)" },
+        animate: { opacity: 1, y: 0, filter: "blur(0px)" },
+        transition: {
+          delay: 0.12 + i * 0.09,
+          duration: DURATION.slow,
+          ease: EASE_OUT,
+        },
+      };
 
 export default function Home() {
   const pixelSize = useMotionValue(12);
@@ -79,30 +92,37 @@ export default function Home() {
 
   const { cursors, presence, toasts } = useLiveCursors(cardRef);
   const stars = useStars();
+  const prefersReduced = useReducedMotion() ?? false;
 
   useMotionValueEvent(pixelSize, "change", (latest) => {
     setSize(latest);
   });
 
   useEffect(() => {
+    // Skip the pixelate reveal entirely for reduced-motion visitors.
+    if (prefersReduced) return;
     const controls = animate(pixelSize, 1, {
       duration: 1,
       ease: "easeOut",
       onComplete: () => setIsAnimating(false),
     });
     return controls.stop;
-  }, [pixelSize]);
+  }, [pixelSize, prefersReduced]);
+
+  const showPixelate = isAnimating && !prefersReduced;
 
   return (
     <div className="bg-stone-100">
-      {isAnimating && (
+      {showPixelate && (
         <PixelateSvgFilter id="page-pixelate" size={size} />
       )}
 
-      {/* Live cursors from other visitors */}
-      <AnimatePresence>
-        <LiveCursors cursors={cursors} />
-      </AnimatePresence>
+      {/* Live cursors from other visitors — hidden for reduced-motion */}
+      {!prefersReduced && (
+        <AnimatePresence>
+          <LiveCursors cursors={cursors} />
+        </AnimatePresence>
+      )}
 
       {/* White card — sits above the sticky footer */}
       <div className="relative z-10 p-3 sm:p-6">
@@ -110,12 +130,12 @@ export default function Home() {
           ref={cardRef}
           className="w-full rounded-2xl sm:rounded-3xl bg-white shadow-[0_1px_3px_rgba(0,0,0,0.04),0_0_0_1px_rgba(0,0,0,0.02)] flex flex-col"
           style={{
-            filter: isAnimating ? "url(#page-pixelate)" : undefined,
+            filter: showPixelate ? "url(#page-pixelate)" : undefined,
           }}
         >
         <div className="flex-1 px-6 sm:px-10 py-12 sm:py-16 max-w-2xl">
           {/* Name + presence */}
-          <motion.div {...stagger(0)}>
+          <motion.div {...stagger(0, prefersReduced)}>
             <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-2 sm:gap-4">
               <h1 className="text-4xl sm:text-5xl tracking-tight text-zinc-900 leading-[1.1]">
                 <MixedFontName name="Shaurya Gupta" />
@@ -138,28 +158,28 @@ export default function Home() {
           </motion.div>
 
           {/* Live clock */}
-          <motion.div className="mt-5" {...stagger(1)}>
+          <motion.div className="mt-5" {...stagger(1, prefersReduced)}>
             <LiveClock />
           </motion.div>
 
           <div className="mt-10 mb-8 h-px bg-zinc-100" />
 
           {/* Guestbook */}
-          <motion.section {...stagger(2)}>
+          <motion.section {...stagger(2, prefersReduced)}>
             <Guestbook />
           </motion.section>
 
           <div className="mt-10 mb-8 h-px bg-zinc-100" />
 
           {/* Projects */}
-          <motion.section {...stagger(3)}>
+          <motion.section {...stagger(3, prefersReduced)}>
             <ProjectsHoverModal />
           </motion.section>
 
           <div className="mt-10 mb-8 h-px bg-zinc-100" />
 
           {/* A few things */}
-          <motion.section {...stagger(4)}>
+          <motion.section {...stagger(4, prefersReduced)}>
             <h2 className="text-xs text-zinc-400 tracking-wide uppercase mb-5">
               A few things
             </h2>
@@ -232,7 +252,7 @@ export default function Home() {
           <div className="mt-10 mb-8 h-px bg-zinc-100" />
 
           {/* Rotating quotes */}
-          <motion.section {...stagger(5)}>
+          <motion.section {...stagger(5, prefersReduced)}>
             <RotatingQuotes />
           </motion.section>
         </div>

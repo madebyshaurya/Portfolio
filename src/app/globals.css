@@ -193,3 +193,16 @@
 .animate-shake {
   animation: input-shake 0.5s cubic-bezier(0.36, 0.07, 0.19, 0.97);
 }
+
+/* Respect users who ask for less motion — neutralize CSS anim/transitions.
+   JS-driven motion (pixelate intro, live cursors, confetti) is gated in code. */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}

@@ -2,9 +2,11 @@
 
 import gsap from "gsap"
 import { motion } from "motion/react"
+import { ArrowUpRight } from "lucide-react"
 import Image from "next/image"
 import { useEffect, useRef, useState } from "react"
 import { useStars } from "@/hooks/use-stars"
+import { SPRING, DURATION, EASE_OUT } from "@/lib/motion"
 
 interface ProjectItem {
   image: string
@@ -61,16 +63,16 @@ function YCBadge() {
 
 const modalAnimation = {
   closed: {
-    scale: 0.95,
+    scale: 0.96,
     opacity: 0,
-    transition: { duration: 0.2, ease: [0.23, 1, 0.32, 1] as [number, number, number, number] },
+    transition: { duration: DURATION.fast, ease: EASE_OUT },
   },
   enter: {
     scale: 1,
     opacity: 1,
-    transition: { duration: 0.25, ease: [0.23, 1, 0.32, 1] as [number, number, number, number] },
+    transition: SPRING,
   },
-  initial: { scale: 0.95, opacity: 0 },
+  initial: { scale: 0.96, opacity: 0 },
 }
 
 export function ProjectsHoverModal() {
@@ -102,45 +104,29 @@ export function ProjectsHoverModal() {
               href={project.href}
               target="_blank"
               rel="noopener noreferrer"
-              className="group block border-t border-zinc-100 py-4 last:border-b transition-colors duration-200"
+              className="group block border-t border-zinc-100 py-5 last:border-b"
               onMouseEnter={() => !isMobile && setModal({ active: true, index })}
               onMouseLeave={() => !isMobile && setModal({ active: false, index })}
             >
-              {/* Desktop layout */}
-              <div className="hidden sm:flex items-baseline justify-between">
-                <div className="flex items-baseline gap-2.5 min-w-0">
-                  <h3 className="text-base font-medium text-zinc-900 shrink-0">
+              <div className="flex items-start justify-between gap-4">
+                <div className="min-w-0">
+                  <h3 className="text-2xl sm:text-[30px] font-medium tracking-tight leading-[1.15] text-zinc-900">
                     {project.title}
+                    {project.badge === "yc-s26" ? (
+                      <span className="ml-2.5 inline-block align-middle text-base">
+                        <YCBadge />
+                      </span>
+                    ) : project.tag || project.liveStars ? (
+                      <sup className="ml-1.5 text-[0.4em] font-normal tabular-nums text-zinc-400">
+                        {tagFor(project)}
+                      </sup>
+                    ) : null}
                   </h3>
-                  {project.badge === "yc-s26" ? (
-                    <span className="self-center">
-                      <YCBadge />
-                    </span>
-                  ) : null}
-                  <span className="text-sm text-zinc-400 truncate">
+                  <p className="mt-1 text-sm text-zinc-400 transition-colors duration-300 group-hover:text-zinc-500">
                     {project.description}
-                  </span>
+                  </p>
                 </div>
-                <span className="text-xs text-zinc-400 tabular-nums shrink-0 ml-4">
-                  {tagFor(project)}
-                </span>
-              </div>
-              {/* Mobile layout */}
-              <div className="sm:hidden">
-                <div className="flex items-center justify-between gap-3">
-                  <div className="flex items-center gap-2 min-w-0">
-                    <h3 className="text-base font-medium text-zinc-900 shrink-0">
-                      {project.title}
-                    </h3>
-                    {project.badge === "yc-s26" ? <YCBadge /> : null}
-                  </div>
-                  <span className="text-xs text-zinc-400 tabular-nums shrink-0">
-                    {tagFor(project)}
-                  </span>
-                </div>
-                <p className="text-sm text-zinc-400 mt-1">
-                  {project.description}
-                </p>
+                <ArrowUpRight className="mt-1.5 h-4 w-4 shrink-0 -translate-x-1 text-zinc-300 opacity-0 transition-all duration-300 ease-out group-hover:translate-x-0 group-hover:opacity-100" />
               </div>
             </a>
           ))}
