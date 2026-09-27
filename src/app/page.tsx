@@ -11,7 +11,6 @@ import { EASE_OUT, DURATION } from "@/lib/motion";
 import { Footer } from "@/components/footer";
 import { MixedFontName } from "@/components/mixed-font-name";
 import { Presence } from "@/components/presence";
-import { Guestbook } from "@/components/guestbook";
 import { ProjectsHoverModal } from "@/components/ui/services-with-animated-hover-modal";
 import { LinkPreview } from "@/components/ui/link-preview";
 import { LiveClock } from "@/components/live-clock";
@@ -164,22 +163,15 @@ export default function Home() {
 
           <div className="mt-10 mb-8 h-px bg-zinc-100" />
 
-          {/* Guestbook */}
-          <motion.section {...stagger(2, prefersReduced)}>
-            <Guestbook />
-          </motion.section>
-
-          <div className="mt-10 mb-8 h-px bg-zinc-100" />
-
           {/* Projects */}
-          <motion.section {...stagger(3, prefersReduced)}>
+          <motion.section {...stagger(2, prefersReduced)}>
             <ProjectsHoverModal />
           </motion.section>
 
           <div className="mt-10 mb-8 h-px bg-zinc-100" />
 
           {/* A few things */}
-          <motion.section {...stagger(4, prefersReduced)}>
+          <motion.section {...stagger(3, prefersReduced)}>
             <h2 className="text-xs text-zinc-400 tracking-wide uppercase mb-5">
               A few things
             </h2>
@@ -252,7 +244,7 @@ export default function Home() {
           <div className="mt-10 mb-8 h-px bg-zinc-100" />
 
           {/* Rotating quotes */}
-          <motion.section {...stagger(5, prefersReduced)}>
+          <motion.section {...stagger(4, prefersReduced)}>
             <RotatingQuotes />
           </motion.section>
         </div>
