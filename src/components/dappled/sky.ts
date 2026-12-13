@@ -280,6 +280,51 @@ function skyColour(el: number): RGB {
 
 export type Tone = "paper" | "garden";
 
+export type SkyWeather = {
+  /** 0..1 total cloud cover */
+  cloudCover: number;
+  /** 0..1 advection / mist density */
+  fog: number;
+  /** 0..1 precipitation intensity (drizzle/rain/storm) */
+  rain: number;
+  /** 0..1 snowfall intensity */
+  snow: number;
+  /** 0..1 thunderstorm intensity */
+  storm: number;
+  /** -1..+1 slow passing-cloud light modulation in partly cloudy skies */
+  cloudBreath?: number;
+};
+
+export const CLEAR_SKY_WEATHER: SkyWeather = {
+  cloudCover: 0,
+  fog: 0,
+  rain: 0,
+  snow: 0,
+  storm: 0,
+  cloudBreath: 0,
+};
+
+/**
+ * Luminance-neutral atmospheric mood tint for the limewash plaster wall by day:
+ * clear skies preserve warm golden-ivory; overcast shifts gently toward
+ * luminous silver-ivory, rain toward cool serene slate-ivory, and snow toward
+ * crisp cool winter-ivory. Leaves nighttime streetlamp warmth intact.
+ */
+export function weatherPlasterTint(weather: SkyWeather | undefined, pointW: number): RGB {
+  if (!weather) return [1, 1, 1];
+  const day = Math.max(0, 1 - pointW);
+  const ov = smooth(0.22, 0.94, weather.cloudCover) * day;
+  const rn = Math.min(1, weather.rain) * day;
+  const sn = Math.min(1, weather.snow) * day;
+  if (ov < 1e-3 && rn < 1e-3 && sn < 1e-3) return [1, 1, 1];
+  // single-stage target blend (never double-compounding cloud + precip coolness)
+  let target: RGB = [0.984, 0.993, 1.022]; // luminous silver-ivory overcast
+  if (rn > 1e-3) target = mix3(target, [0.970, 0.989, 1.040], rn);
+  if (sn > 1e-3) target = mix3(target, [0.974, 0.995, 1.048], sn);
+  const weight = Math.min(1, Math.max(ov, rn * 0.85, sn * 0.9));
+  return norm(mix3([1, 1, 1], target, weight));
+}
+
 type ToneSpec = {
   albedo: RGB; // the wall
   ground: RGB; // what bounces up onto it
@@ -399,7 +444,7 @@ export type Light = {
 };
 
 /** everything the scene needs about the light at a UTC instant */
-export function lightAt(ms: number, tone: Tone): Light {
+export function lightAt(ms: number, tone: Tone, weather?: SkyWeather): Light {
   const sun = sunPosition(ms);
   let lampOn = 0;
   if (sun.el < LAMP.onEl + 0.3) {
@@ -407,22 +452,44 @@ export function lightAt(ms: number, tone: Tone): Light {
     const rate = Math.abs(sunPosition(ms + 60000).el - sun.el) / 60; // deg per second
     lampOn = Math.min(1, Math.max(0, (LAMP.onEl - sun.el) / Math.max(rate * LAMP.softStart, 1e-6)));
   }
-  return lightFrom(sun, moonPosition(ms), tone, lampOn);
+  return lightFrom(sun, moonPosition(ms), tone, lampOn, weather);
 }
 
 const NO_MOON: MoonPos = { el: -90, az: 0, dist: 384400, phase: 180, frac: 0, radius: 0.26 };
 
 /** the light from given sun and moon positions (the fallback table feeds it a synthetic sun) */
-export function lightFrom(sun: SunPos, moon: MoonPos = NO_MOON, tone: Tone = "paper", lampOn?: number): Light {
+export function lightFrom(sun: SunPos, moon: MoonPos = NO_MOON, tone: Tone = "paper", lampOn?: number, weather?: SkyWeather): Light {
   const spec = TONES[tone];
   const sDir = wallDir(sun.el, sun.az);
   const mDir = wallDir(moon.el, moon.az);
   const lamp = lampOn ?? Math.min(1, Math.max(0, (LAMP.onEl - sun.el) / 0.004));
 
-  // direct sun, lux at normal incidence, per channel; the disc sinks over 0.53 deg
+  const cc = weather?.cloudCover ?? 0;
+  const fog = weather?.fog ?? 0;
+  const rain = weather?.rain ?? 0;
+  const snow = weather?.snow ?? 0;
+  const storm = weather?.storm ?? 0;
+  const breath = weather?.cloudBreath ?? 0;
+  const ov = smooth(0.22, 0.94, cc);
+  const partly = smooth(0.24, 0.45, cc) * (1 - smooth(0.7, 0.9, cc));
+
+  // direct sun, lux at normal incidence, per channel; the disc sinks over 0.53 deg.
+  // Under clouds, Mie forward scattering preserves a soft directional solar lobe
+  // rather than collapsing to flat uniform grey, while shifting colour toward silver-pearl.
   const sunDisc = smooth(-0.3, 0.27, sun.el);
-  const sunN = scale(beamColour(airMass(sun.el)), beamLux(sun.el, sun.r, sun.dec) * sunDisc);
+  const clearSunCol = beamColour(airMass(sun.el));
+  const clearSunLux = beamLux(sun.el, sun.r, sun.dec) * sunDisc;
+  const clearSunN = scale(clearSunCol, clearSunLux);
   const sunCos = Math.max(0, sDir[2]);
+  const clearSunWall = scale(clearSunN, sunCos);
+
+  const dirBase = 1 - ov * (0.72 + 0.04 * rain + 0.07 * storm - 0.09 * snow + 0.05 * fog);
+  const dirK = Math.max(0.14, dirBase * (1 + 0.22 * partly * breath));
+  const ovBeamCol: RGB = snow > 0.1 ? norm([0.96, 0.99, 1.035]) : rain > 0.1 ? norm([0.95, 0.975, 1.025]) : norm([0.975, 0.988, 1.012]);
+  const sunCol = ov > 1e-3 || snow > 1e-3 || rain > 1e-3
+    ? norm(mix3(clearSunCol, ovBeamCol, Math.min(1, 0.62 * ov + 0.14 * snow + 0.08 * rain)))
+    : clearSunCol;
+  const sunN = scale(sunCol, clearSunLux * dirK);
   const sunWall = scale(sunN, sunCos);
 
   // the moon: full moon ~0.27 lux at the zenith; phase law V = 0.026|i| + 4e-9 i^4 mag.
@@ -430,7 +497,7 @@ export function lightFrom(sun: SunPos, moon: MoonPos = NO_MOON, tone: Tone = "pa
   const i = Math.abs(moon.phase);
   const moonMag = 0.026 * i + 4e-9 * i ** 4;
   const moonDisc = smooth(-0.3, 0.27, moon.el);
-  const moonLux = 0.27 * Math.pow(10, -0.4 * moonMag) * (384400 / moon.dist) ** 2 * moonDisc;
+  const moonLux = 0.27 * Math.pow(10, -0.4 * moonMag) * (384400 / moon.dist) ** 2 * moonDisc * (1 - 0.72 * ov);
   const moonTint: RGB = [1.0, 0.93, 0.83]; // lunar regolith reddens sunlight a little
   const moonN = mul(scale(beamColour(airMass(moon.el)), moonLux * Math.exp(-0.25 * (airMass(moon.el) - 1))), moonTint);
   const moonWall = scale(moonN, Math.max(0, mDir[2]));
@@ -440,7 +507,9 @@ export function lightFrom(sun: SunPos, moon: MoonPos = NO_MOON, tone: Tone = "pa
   const mDirG: Vec3 = [sDir[0], sDir[1], behind];
   const glassH = 1.7 + GLASS.dist * (mDirG[1] / Math.max(behind, 0.05));
   const glassCap = 1 - smooth(GLASS.top - 4, GLASS.top, glassH);
-  const glassWall = scale(sunN, GLASS.R * Math.max(0, behind) * smooth(0.02, 0.12, behind) * smooth(0.5, 2, sun.el) * glassCap);
+  const glassFactor = GLASS.R * Math.max(0, behind) * smooth(0.02, 0.12, behind) * smooth(0.5, 2, sun.el) * glassCap;
+  const clearGlassWall = scale(clearSunN, glassFactor);
+  const glassWall = scale(sunN, glassFactor);
 
   // the street lamp, at the view's middle (the shader adds its inverse-square falloff)
   const lampWall = scale(norm(spec.lampTint), LAMP.lux * lamp);
@@ -448,38 +517,51 @@ export function lightFrom(sun: SunPos, moon: MoonPos = NO_MOON, tone: Tone = "pa
   // skylight: sun-lit sky (day/twilight), moon-lit sky, the city's skyglow, the street
   const skyH = skyHorizontalLux(sun.el);
   const circum = sun.el > 0 ? 0.35 * sunCos : 0;
-  let sky = scale(skyColour(sun.el), skyH * (0.45 + circum));
+  const clearSkyBase = scale(skyColour(sun.el), skyH * (0.45 + circum));
+  const ovSkyTarget: RGB = snow > 0.1 ? [0.76, 0.85, 0.99] : rain > 0.1 ? [0.64, 0.75, 0.92] : [0.73, 0.81, 0.93];
+  const skyCol = ov > 1e-3 || fog > 1e-3
+    ? norm(mix3(skyColour(sun.el), norm(ovSkyTarget), Math.min(1, 0.76 * ov + 0.12 * fog) * smooth(-6, 4, sun.el)))
+    : skyColour(sun.el);
+  const skyBoost = 1 + 0.56 * ov + 0.14 * snow - 0.1 * storm;
+  let sky = scale(skyCol, skyH * (0.45 + circum * (1 - 0.45 * ov)) * skyBoost);
   const moonSkyH = moonLux * Math.max(0, sin(moon.el)) * 0.1;
   sky = add(sky, scale(norm([0.6, 0.74, 1.0]), moonSkyH * 0.5));
   sky = add(sky, moonWall);
-  const skyglow = 0.03; // lux, urban skyglow (Bortle 8-9) off a clear sky
+  const skyglow = 0.03 * (1 + 2.4 * ov + 2.2 * snow); // lux, urban skyglow (brighter off low clouds/snow)
   sky = add(sky, scale(norm([1.0, 0.8, 0.66]), skyglow * 0.5));
-  sky = add(sky, scale(norm(LAMP.fillTint), LAMP.fill * lamp));
+  const fillTint = rain > 1e-3 || snow > 1e-3
+    ? norm(mix3(LAMP.fillTint, [0.76, 0.86, 1.0], Math.min(0.45, 0.26 * rain + 0.34 * snow)))
+    : norm(LAMP.fillTint);
+  sky = add(sky, scale(fillTint, LAMP.fill * lamp));
 
   // ground bounce: horizontal global light times ground albedo, half of it reaching the wall;
   // when the sun is behind the house, our own building shades the near ground below the wall
   const groundSun = 0.20 + 0.45 * smooth(-0.12, 0.18, sDir[2]);
   const sunH = Math.max(0, sin(sun.el)) * lum(sunN) * groundSun; // the tree shades part of the ground
+  const clearSunH = Math.max(0, sin(sun.el)) * lum(clearSunN) * groundSun;
   const moonH = Math.max(0, sin(moon.el)) * moonLux * 0.65;
-  const groundH = sunH + moonH + skyH + skyglow + LAMP.lux * 0.5 * lamp;
+  const groundH = sunH + moonH + skyH * skyBoost + skyglow + LAMP.lux * 0.5 * lamp;
+  const clearGroundH = clearSunH + moonH + skyH + 0.03 + LAMP.lux * 0.5 * lamp;
   // and the sunlit side of the street: on mornings the sun is behind the
   // wall, the stone and render across the road (albedo ~0.4, about a sixth
   // of the wall's view) face it and throw a warm light into the shade
   const facade = scale(sunN, Math.max(0, behind) * 0.4 * 0.17);
-  const bounce = add(scale(spec.ground, groundH * 0.5), facade);
+  const clearFacade = scale(clearSunN, Math.max(0, behind) * 0.4 * 0.17);
+  const groundAlbedo = snow > 1e-3 ? mix3(spec.ground, [0.32, 0.36, 0.43], 0.68 * snow) : spec.ground;
+  const bounce = add(scale(groundAlbedo, groundH * 0.5), facade);
+  const clearBounce = add(scale(spec.ground, clearGroundH * 0.5), clearFacade);
   // foliage all round re-emits a little of the sky, green
-  const fill = scale(spec.fill, skyH * 0.45 + lum(sunN) * 0.08 * sunCos);
+  const fill = scale(spec.fill, skyH * 0.45 * skyBoost + lum(sunN) * 0.08 * sunCos);
 
   // which source casts the shadows
   const key: Light["key"] =
     lum(sunWall) > 1e-3 ? "sun" : lum(glassWall) > 1e-3 ? "glass" : lamp > 0 && sun.el < -1 ? "lamp" : "none";
   const direct = key === "sun" ? sunWall : key === "glass" ? glassWall : key === "lamp" ? lampWall : ([0, 0, 0] as RGB);
-  // how soft the light is: the sun's first sliver on the wall (or the last of
-  // its reflection) is faint against the sky, and the sky's soft shadow is
-  // what the wall shows. As the beam grows to most of the ambient its own
-  // shadows take over, cast along the true sun (cast); the sky's share of the
-  // look fades out more slowly, gone once the beam is twice the ambient (shade).
-  const beamRatio = key === "lamp" ? Infinity : lum(direct) / Math.max(lum(sky) + lum(bounce), 1e-9);
+  const clearDirect = key === "sun" ? clearSunWall : key === "glass" ? clearGlassWall : key === "lamp" ? lampWall : ([0, 0, 0] as RGB);
+  // how soft the light is: computed from geometric sun-vs-sky visibility so overcast
+  // keeps directional Mie maple shadows rather than collapsing into open-shade metering.
+  const clearAmb = lum(clearSkyBase) + lum(clearBounce) + 0.015 + LAMP.fill * lamp;
+  const beamRatio = key === "lamp" ? Infinity : lum(clearDirect) / Math.max(clearAmb, 1e-9);
   const cast = smooth(0.2, 0.8, beamRatio);
   const shade = 1 - smooth(0, 2, beamRatio);
 
@@ -497,11 +579,11 @@ export function lightFrom(sun: SunPos, moon: MoonPos = NO_MOON, tone: Tone = "pa
   const dir = unit([0, 1, 2].map((k) => skyDir[k] + (grazed[k] - skyDir[k]) * wSun) as Vec3);
   const point = smooth(-1.5, -6.5, sun.el);
   // the afterglow: peach low in the west for half an hour after sunset, then gone
-  const after = smooth(1, -1, sun.el) * smooth(-7, -3.5, sun.el) * Math.max(0, glow[2]);
+  const after = smooth(1, -1, sun.el) * smooth(-7, -3.5, sun.el) * Math.max(0, glow[2]) * (1 - 0.65 * ov);
   // at sunrise the wall faces the anti-twilight: a rose band low in the west
   // over the earth's shadow, gone once the sun is a few degrees up
   const anti = wallDir(5, sun.az + 180);
-  const dawn = smooth(-3, -0.5, sun.el) * smooth(4.5, 1.5, sun.el) * Math.min(1, Math.max(0, 0.5 + anti[2]));
+  const dawn = smooth(-3, -0.5, sun.el) * smooth(4.5, 1.5, sun.el) * Math.min(1, Math.max(0, 0.5 + anti[2])) * (1 - 0.65 * ov);
   const domeTint = norm(mix3(mix3([1, 1, 1], [1.0, 0.56, 0.34], after), [1.0, 0.78, 0.8], 0.7 * dawn));
   // A 10 deg patch ~5x brighter than the rest of the sky is about a quarter
   // of what a wall gets from the sky; the city's dome a little more at night.
@@ -522,9 +604,13 @@ export function lightFrom(sun: SunPos, moon: MoonPos = NO_MOON, tone: Tone = "pa
   // glances across, or one in open shade, still reads as daylight, not dusk
   const ambLux = lum(sky) + lum(bounce);
   const adapt = lum(direct) + ambLux;
-  const adaptEye = Math.max(adapt, lum(sunN) * 0.5 + ambLux);
+  const clearAdaptEye = Math.max(lum(clearDirect) + clearAmb, lum(clearSunN) * 0.5 + clearAmb);
+  const dayMask = smooth(-1, 6, sun.el) * (1 - point);
+  const wxAdaptFloor = clearAdaptEye * (0.76 + 0.24 * snow) * ov * dayMask;
+  const adaptEye = Math.max(adapt, lum(sunN) * 0.5 + ambLux, wxAdaptFloor);
   const albedoY = lum(spec.albedo);
-  const target = displayLevel(adaptEye);
+  const wxLevel = 1 + dayMask * (0.06 * ov - 0.065 * rain - 0.105 * storm + 0.095 * snow - 0.02 * fog);
+  const target = displayLevel(adaptEye) * wxLevel;
   const exposure = target / (albedoY * adapt);
   // chromatic adaptation (von Kries, incomplete): the eye takes out part of the
   // illuminant's cast; most of it under one dominant lamp, as it does at
@@ -638,17 +724,18 @@ export function toSRGB(c: RGB): RGB {
 }
 
 /** the lit and the shaded wall, display sRGB 0..1, for the CSS fallback */
-export function wallColours(light: Light, tone: Tone): { lit: RGB; shade: RGB } {
+export function wallColours(light: Light, tone: Tone, weather?: SkyWeather): { lit: RGB; shade: RGB } {
   const spec = TONES[tone];
+  const tint = weatherPlasterTint(weather, light.point);
   // the sky as the shader sees it: the bright patch at its own colour, and
   // the shade hidden from most of it
   const skyAt = (open: number) => mul(light.sky, mix3([1, 1, 1], light.domeTint, light.dome * open));
   // (the far crown dims all of it evenly, by about a fifth)
   const amb = (occ: number) =>
     add(add(scale(skyAt(1 - 0.6 * occ), 0.8 * (1 - spec.skyOcc * occ)), light.bounce), scale(light.fill, 0.4 + occ));
-  const lit = mul(add(scale(light.direct, 0.92), amb(0.35)), spec.albedo);
+  const lit = mul(mul(add(scale(light.direct, 0.92), amb(0.35)), spec.albedo), tint);
   // where two or three leaves overlap: little of the beam gets through
-  const shade = mul(add(scale(mul(light.direct, spec.leaf), 0.4), amb(0.95)), spec.albedo);
+  const shade = mul(mul(add(scale(mul(light.direct, spec.leaf), 0.4), amb(0.95)), spec.albedo), tint);
   return { lit: toSRGB(grade(lit, light, tone)), shade: toSRGB(grade(shade, light, tone)) };
 }
 

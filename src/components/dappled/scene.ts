@@ -28,8 +28,9 @@
 //
 // The light itself (colour, strength, exposure) comes from sky.ts.
 
+import type { PlaceWeather } from "@/lib/weather";
 import { ATLAS_COLS, ATLAS_ROWS, buildCanopy, CANOPY, drawAtlas, SINUS_V, STRIDE, type Canopy } from "./canopy";
-import { CAR_TINT, GARDEN_GRADE, GLARE, GLASS, LAMP, lampPos, lightAt, MESOPIC, SCOTOPIC_TINT, TONES, type Light, type RGB, type Tone, type Vec3 } from "./sky";
+import { CAR_TINT, CLEAR_SKY_WEATHER, GARDEN_GRADE, GLARE, GLASS, LAMP, lampPos, lightAt, MESOPIC, SCOTOPIC_TINT, TONES, WALL_AZ, weatherPlasterTint, type Light, type RGB, type SkyWeather, type Tone, type Vec3 } from "./sky";
 
 export type SceneOptions = {
   tone: Tone;
@@ -41,6 +42,8 @@ export type SceneOptions = {
   onReady: () => void;
   /** pre-built canopy shared with the pencil sketch so the trees are only grown once */
   canopy?: Canopy;
+  /** initial weather (URL override or calm default before live Hamilton weather arrives) */
+  weather?: PlaceWeather;
   /** 0 off; 1..4 raw depth channel occlusion; 5..8 blurred channel; 9 transmittance */
   debug?: number;
   /** stage a bird or a car a second after load, and every few seconds after (previews) */
@@ -55,6 +58,12 @@ export type Scene = {
   resize(w: number, h: number): void;
   /** tactile pointer breeze pulse in normalized box coords (-0.5..0.5) */
   gust(nx: number, ny: number, vx: number, vy: number, radial?: number): void;
+  /** smooth live weather target; damps gently over ~1.2 s unless immediate */
+  setWeather(weather: PlaceWeather, immediate?: boolean): void;
+  /** human eye-focus clarity cursor in wall UV (0..1, ey=0 bottom, ey=1 top) */
+  focus(ex: number, ey: number, active: boolean): void;
+  /** return canopy wind pose to the calm sketch pose for 1:1 replay registration */
+  resetPose(): void;
   dispose(): void;
 };
 
@@ -93,17 +102,18 @@ const LEAF_SEGS = 4;
 
 const WIND_NOISE_GLSL = /* glsl */ `
 uniform float u_time;
+uniform vec4 u_wind; // ampScale, gustBoost, windDirX, windDirZ
 float h11(float p) { p = fract(p * 0.1031); p *= p + 33.33; p *= p + p; return fract(p); }
 float vn(float x) { float i = floor(x); float f = fract(x); float u = f * f * (3.0 - 2.0 * f); return mix(h11(i), h11(i + 1.0), u) * 2.0 - 1.0; }
 float fbm3(float x) { return 0.57 * vn(x) + 0.29 * vn(x * 2.13 + 17.1) + 0.14 * vn(x * 4.37 + 41.3); }
-// relative wind speed at a canopy point. Turbulence is carried past at ~3 m/s
-// (west to east), so gusts roll naturally across the crown: slow swells of
-// 20-60 s, gusts of a few seconds, a calm floor.
+// relative wind speed at a canopy point. Turbulence advects along Hamilton's
+// real wind vector at ~3 m/s so gusts roll naturally across the crown.
 float wind(vec3 p) {
-  float t = u_time - p.x / 3.0 - p.y * 0.14 - p.z * 0.22;
+  float advect = dot(p.xz, u_wind.zw) / 3.0;
+  float t = u_time - advect - p.y * 0.14;
   float swell = 0.5 + 0.5 * fbm3(t * 0.037 + 3.1);
   float g = max(0.0, fbm3(t * 0.15 + 7.3) - 0.1);
-  return 0.28 + 0.5 * swell + 3.4 * g * g;
+  return min((0.28 + 0.5 * swell) * u_wind.x + 3.4 * g * g * u_wind.y, 2.35);
 }
 `;
 
@@ -155,8 +165,9 @@ vec3 rotPivot(vec3 P, vec4 piv, float tq, float f, float amp, float gustGain) {
   float w = wind(piv.xyz);
   float osc = fbm3(u_time * f + piv.w * 173.0);
   vec2 g = gustAt(piv.xyz) * gustGain;
-  float a = amp * (tq * 0.65 * w * w + osc * w) + (g.x * 0.82 - g.y * 0.45);
-  float az = amp * 0.36 * fbm3(u_time * (f * 0.83) + piv.w * 91.0 + 13.7) * w + (g.y * 0.55 + g.x * 0.28);
+  float wLean = (u_wind.z >= 0.0 ? 1.0 : -1.0) * mix(0.65, 1.0, abs(u_wind.z));
+  float a = clamp(amp * (tq * 0.65 * wLean * w * w + osc * w) + (g.x * 0.82 - g.y * 0.45), -0.58, 0.58);
+  float az = clamp(amp * 0.36 * fbm3(u_time * (f * 0.83) + piv.w * 91.0 + 13.7) * w + (g.y * 0.55 + g.x * 0.28), -0.36, 0.36);
   vec3 d = P - piv.xyz;
   float sa = sin(a), ca = cos(a);
   d.xy = vec2(ca * d.x - sa * d.y, sa * d.x + ca * d.y);
@@ -554,7 +565,7 @@ function spiral(n: number) {
 
 const LAYER_FNS = TAPS.map(
   (n, i) => /* glsl */ `
-float layer${i}(vec2 uv, mat2 R, vec4 mean) {
+float layer${i}(vec2 uv, mat2 R, vec4 mean, float kScale, float lodDelta) {
   if (u_on[${i}] < 0.5) {
     // 4-tap rotated-grid supersample when the penumbra is sub-2-texel: eliminates diagonal twig stair-steps
     vec2 tx = 0.42 * u_occTexel;
@@ -564,27 +575,32 @@ float layer${i}(vec2 uv, mat2 R, vec4 mean) {
             + textureLod(u_occ, uv - vec2(-0.35 * tx.x, tx.y), u_lod[${i}])[${i}];
     return 0.25 * s;
   }
-  if (u_fade[${i}] > 0.99) return mean[${i}];
+  float effFade = u_fade[${i}] * clamp(kScale, 0.65, 1.0);
+  if (effFade > 0.99) return mean[${i}];
   float acc = 0.0, ws = 0.0;
+  mat2 Ki = u_K[${i}] * kScale;
   if (u_an[${i}] > 0.5) {
     // grazing light: the disc lands as a long ellipse. Each tap is pre-filtered
     // over its own footprint (hardware anisotropic filtering), fine across the
     // plane of incidence and long along it, so the crisp sides survive.
+    vec2 gmaj = u_gMaj[${i}] * kScale;
+    vec2 gmin = u_gMin[${i}] * kScale;
     for (int k = 0; k < ${n}; k++) {
       vec2 u = R * SP${n}[k];
       float w = 1.0 - u_limbDark * (1.0 - sqrt(max(0.0, 1.0 - dot(u, u))));
-      acc += w * textureGrad(u_occ, uv + u_K[${i}] * u, u_gMaj[${i}], u_gMin[${i}])[${i}];
+      acc += w * textureGrad(u_occ, uv + Ki * u, gmaj, gmin)[${i}];
       ws += w;
     }
   } else {
+    float l = max(0.0, u_lod[${i}] + lodDelta);
     for (int k = 0; k < ${n}; k++) {
       vec2 u = R * SP${n}[k];
       float w = 1.0 - u_limbDark * (1.0 - sqrt(max(0.0, 1.0 - dot(u, u))));
-      acc += w * textureLod(u_occ, uv + u_K[${i}] * u, u_lod[${i}])[${i}];
+      acc += w * textureLod(u_occ, uv + Ki * u, l)[${i}];
       ws += w;
     }
   }
-  return mix(acc / max(ws, 1e-4), mean[${i}], u_fade[${i}]);
+  return mix(acc / max(ws, 1e-4), mean[${i}], effFade);
 }`,
 ).join("\n");
 
@@ -636,12 +652,131 @@ uniform vec2 u_carHead;    // heading in the ground plane (x, z)
 uniform vec3 u_car;        // colour at the peak of the beam
 uniform vec4 u_carPair;    // per channel: half the two headlights' shadow offset (occlusion UV, x)
 uniform vec4 u_carLod;
+// live Hamilton weather & human eye-focus clarity
+uniform vec4 u_eye;        // foveal cursor uv.xy (0..1), strength (0..1), 0
+uniform vec4 u_wx;         // cloudCover, fog, rain, snow
+uniform vec4 u_wxP;        // weather clock (s), windDirX, storm, 0
+uniform vec3 u_wxTint;     // luminance-neutral plaster atmospheric mood tint
 in vec2 v_uv;
 out vec4 o;
 ${TAPS.map(spiral).join("\n")}
 
 float h21(vec2 p) { vec3 q = fract(vec3(p.xyx) * 0.1031); q += dot(q, q.yzx + 33.33); return fract((q.x + q.y) * q.z); }
 ${LAYER_FNS}
+
+// Optical lens caustic of a water bead on the room's windowpane: refracts light
+// out of a soft dark annular shadow and focuses it into an organic lower crescent.
+float dropLens(vec2 p, float r, float soft) {
+  float yN = clamp(p.y / max(r, 1e-4), -1.2, 1.2);
+  vec2 q = vec2(p.x * (1.0 + 0.20 * yN), p.y * 0.84);
+  float d = length(q) / max(r, 1e-4);
+  if (d > 2.4) return 0.0;
+  float rim = exp(-pow((d - 0.84) / (0.40 + soft), 2.0));
+  float body = smoothstep(1.38 + soft, 0.12, d);
+  // curved crescent focus hugging the heavier lower belly (never a bullseye dot)
+  vec2 cOff = vec2(0.08 * r, -0.36 * r);
+  float dc = length((p - cOff) * vec2(0.82, 1.38)) / max(r * (0.50 + 0.42 * soft), 1e-4);
+  float focus = exp(-dc * dc);
+  return focus * 0.21 - rim * 0.125 - body * 0.032;
+}
+
+float rainCaustic(vec2 wall, float t, float rainAmt, float isNight, float windX) {
+  float soft = mix(0.42, 0.13, isNight);
+  float acc = 0.0;
+  vec2 w = vec2(wall.x - wall.y * clamp(windX * 0.06, -0.08, 0.08), wall.y);
+
+  // sparse slow-gliding window beads with organic stick-slip glass hesitation
+  vec2 cs1 = vec2(0.28, 0.36);
+  float col = floor(w.x / cs1.x);
+  float hCol = h21(vec2(col, 13.7));
+  float spd = 0.042 + 0.048 * hCol;
+  float rawShift = t * spd + hCol * 19.3;
+  float slip = rawShift + 0.13 * sin(rawShift * 6.2831853 + hCol * 11.0);
+  float wy = w.y + slip * cs1.y;
+  float row0 = floor(wy / cs1.y);
+  for (int dr = -1; dr <= 1; dr++) {
+    float row = row0 + float(dr);
+    vec2 id = vec2(col, row);
+    float h0 = h21(id + vec2(3.1, 7.3));
+    if (h0 > 0.24 + 0.42 * rainAmt) continue;
+    float h1 = h21(id + vec2(19.7, 2.9));
+    float h2 = h21(id + vec2(5.4, 31.1));
+    float cx = (col + 0.24 + 0.52 * h1 + 0.055 * sin(w.y * 7.5 + h2 * 6.2831853)) * cs1.x;
+    float cy = (row + 0.25 + 0.50 * h2) * cs1.y - slip * cs1.y;
+    float r = (0.018 + 0.015 * h1) * mix(0.95, 1.16, rainAmt);
+    vec2 p = w - vec2(cx, cy);
+    acc += dropLens(p, r, soft);
+    // one faint off-axis lingering bead where the gliding drop passed
+    float trailY = r * (2.1 + 1.1 * h2);
+    float trailX = (h1 - 0.5) * r * 0.9;
+    acc += 0.32 * dropLens(p - vec2(trailX, trailY), r * 0.48, soft + 0.14);
+  }
+
+  // softly defocused clinging window beads (broad bokeh lenses, never pinprick bubbles)
+  vec2 cs2 = vec2(0.18, 0.20);
+  vec2 g2 = floor(w / cs2);
+  for (int dy = -1; dy <= 1; dy++) {
+    vec2 id = g2 + vec2(0.0, float(dy));
+    float h0 = h21(id + vec2(41.3, 17.9));
+    if (h0 > 0.18 + 0.40 * rainAmt) continue;
+    float h1 = h21(id + vec2(7.7, 53.1));
+    float h2 = h21(id + vec2(29.3, 11.7));
+    float cycle = 0.5 + 0.5 * sin(t * (0.20 + 0.26 * h1) + h2 * 6.2831853);
+    float creep = mod(t * (0.006 + 0.008 * h2) + h1, 1.0);
+    vec2 c = (id + vec2(0.24 + 0.52 * h1, 0.78 - 0.56 * creep)) * cs2;
+    float r = (0.013 + 0.011 * h2) * (0.76 + 0.32 * cycle);
+    float fade = smoothstep(0.0, 0.20, creep) * (1.0 - smoothstep(0.80, 1.0, creep));
+    acc += 0.46 * fade * dropLens(w - c, r, soft + 0.18);
+  }
+
+  float gain = mix(0.68, 1.12, isNight) * smoothstep(0.05, 0.65, rainAmt);
+  return clamp(acc * gain, -0.22, 0.26);
+}
+
+// Ultra-soft out-of-focus snow flurry shadows drifting lazily across the winter wall.
+float snowShadow(vec2 wall, float t, float snowAmt, float windX) {
+  float acc = 0.0;
+  float wx = clamp(windX, -1.0, 1.0);
+  {
+    vec2 cs = vec2(0.22, 0.24);
+    vec2 p = wall + vec2(-t * (0.045 + 0.095 * wx), t * 0.145);
+    vec2 g = floor(p / cs);
+    for (int dx = -1; dx <= 1; dx++) {
+      for (int dy = -1; dy <= 1; dy++) {
+        vec2 id = g + vec2(float(dx), float(dy));
+        float h0 = h21(id + vec2(11.3, 27.1));
+        if (h0 > 0.26 + 0.44 * snowAmt) continue;
+        float h1 = h21(id + vec2(53.7, 7.9));
+        float h2 = h21(id + vec2(17.1, 83.3));
+        float flutter = 0.028 * sin(t * (0.95 + 0.65 * h1) + h2 * 6.2831853);
+        vec2 c = (id + vec2(0.2 + 0.6 * h1, 0.2 + 0.6 * h2)) * cs + vec2(flutter, 0.0);
+        float r = 0.024 + 0.018 * h2;
+        float d2 = dot(p - c, p - c) / (r * r);
+        acc += 0.105 * exp(-d2 * 1.40);
+      }
+    }
+  }
+  {
+    vec2 cs = vec2(0.32, 0.34);
+    vec2 p = wall + vec2(-t * (0.025 + 0.065 * wx), t * 0.095);
+    vec2 g = floor(p / cs);
+    for (int dx = -1; dx <= 1; dx++) {
+      for (int dy = -1; dy <= 1; dy++) {
+        vec2 id = g + vec2(float(dx), float(dy));
+        float h0 = h21(id + vec2(67.9, 13.3));
+        if (h0 > 0.28 + 0.42 * snowAmt) continue;
+        float h1 = h21(id + vec2(23.1, 41.7));
+        float h2 = h21(id + vec2(89.3, 3.7));
+        float flutter = 0.036 * sin(t * (0.72 + 0.48 * h1) + h2 * 6.2831853);
+        vec2 c = (id + vec2(0.2 + 0.6 * h1, 0.2 + 0.6 * h2)) * cs + vec2(flutter, 0.0);
+        float r = 0.044 + 0.024 * h1;
+        float d2 = dot(p - c, p - c) / (r * r);
+        acc += 0.072 * exp(-d2 * 1.20);
+      }
+    }
+  }
+  return clamp(acc * smoothstep(0.05, 0.65, snowAmt), 0.0, 0.22);
+}
 
 // the glazed curtain wall across the road: vision glass reflects full, dark-backed
 // spandrel glass still reflects from its outer surface (~55%), narrow mullions less
@@ -675,8 +810,30 @@ void main() {
   float a = h21(gl_FragCoord.xy * 1.37 + 11.0) * 6.2831853;
   mat2 R = mat2(cos(a), sin(a), -sin(a), cos(a));
 
+  // organic wide aspect-corrected foveal focus field (C2 quintic falloff: zero ring edge)
+  float eyeFocus = 0.0;
+  float kScale = 1.0;
+  float lodDelta = 0.0;
+  if (u_eye.z > 0.001) {
+    float minDim = min(u_viewRect.z, u_viewRect.w);
+    vec2 dv = (v_uv - u_eye.xy) * (u_viewRect.zw / minDim);
+    float d = length(dv);
+    float sf = clamp((d - 0.06) / 0.38, 0.0, 1.0);
+    float f = 1.0 - sf * sf * sf * (sf * (sf * 6.0 - 15.0) + 10.0);
+    eyeFocus = f * u_eye.z;
+    kScale = mix(1.0, mix(1.12, 0.48, f), u_eye.z);
+    lodDelta = log2(kScale);
+  }
+
   vec4 mean = textureLod(u_occ, vec2(0.5), 16.0);
-  vec4 occ = u_key > 0.5 ? vec4(layer0(uv, R, mean), layer1(uv, R, mean), layer2(uv, R, mean), layer3(uv, R, mean)) : vec4(1.0);
+  vec4 occ = u_key > 0.5
+    ? vec4(
+        layer0(uv, R, mean, kScale, lodDelta),
+        layer1(uv, R, mean, kScale, lodDelta),
+        layer2(uv, R, mean, kScale, lodDelta),
+        layer3(uv, R, mean, kScale, lodDelta)
+      )
+    : vec4(1.0);
   occ *= u_layerOn;
   if (u_debug > 0) {
     vec4 raw = textureLod(u_occ, uv, 0.0);
@@ -713,7 +870,8 @@ void main() {
   float tLum = dot(T, vec3(0.2126, 0.7152, 0.0722));
   // delicate warm translucent sunlit-edge scatter where direct sun grazes maple leaf margins
   float rim = 4.0 * tLum * (1.0 - tLum);
-  vec3 sunEdge = u_direct * vec3(1.12, 0.96, 0.54) * (0.045 * rim * rim * fall * (1.0 - u_point.w));
+  float ovSun = 1.0 - 0.85 * smoothstep(0.22, 0.94, u_wx.x);
+  vec3 sunEdge = u_direct * vec3(1.12, 0.96, 0.54) * (0.045 * rim * rim * fall * (1.0 - u_point.w) * ovSun);
   vec3 skyE = u_sky * ((1.0 - u_dome) * visU + u_dome * visD * u_domeTint);
   vec3 E = u_direct * T * fall + sunEdge + skyE * (1.06 - 0.14 * up) + u_bounce * (1.12 - 0.24 * up) + u_fill * (1.4 - skyVis);
   // in soft light (open shade, a sun too faint against the sky to cast much)
@@ -726,6 +884,19 @@ void main() {
     float bare = dot(u_direct + skyC + u_bounce + u_fill * 0.4, W);
     float seen = dot(u_direct * tm + skyC * visU + u_bounce + u_fill * (1.4 - visU), W);
     E *= mix(1.0, bare / max(seen, 1e-5), u_meter);
+  }
+
+  // windowpane raindrop optical caustics (zero cost when dry)
+  if (u_wx.z > 0.005) {
+    float rc = rainCaustic(wall, u_wxP.x, u_wx.z, u_point.w, u_wxP.y);
+    float mask = mix(0.28, 1.0, tLum) * (0.5 + 0.5 * clamp(fall, 0.0, 1.35));
+    E *= max(0.72, 1.0 + rc * mask);
+  }
+  // soft out-of-focus drifting snow flurry shadows (zero cost when not snowing)
+  if (u_wx.w > 0.005) {
+    float sc = snowShadow(wall, u_wxP.x, u_wx.w, u_wxP.y);
+    float mask = mix(0.26, 1.0, tLum);
+    E *= 1.0 - sc * mask;
   }
 
   // a car's headlights: a soft lobe about its heading, the two lamps' shadows across all 4 depth channels
@@ -752,7 +923,15 @@ void main() {
                + 0.020 * (vn2(wall * 26.0 + 7.0) - 0.5)
                + 0.015 * (vn2(wall * 82.0 + 19.3) - 0.5);
   float plaster = 1.0 + trowel * (0.72 + 0.48 * tLum);
-  vec3 c = u_albedo * plaster * E;
+  vec3 c = u_albedo * u_wxTint * plaster * E;
+
+  // whisper-subtle warm optical clarity micro-contrast at the fovea (zero spotlight halo)
+  if (eyeFocus > 0.001) {
+    float clar = 0.042 * eyeFocus;
+    vec3 darkLift = vec3(1.0 - clar * 0.72);
+    vec3 lightLift = vec3(1.0 + clar * 0.96, 1.0 + clar * 0.80, 1.0 + clar * 0.45);
+    c *= mix(darkLift, lightLift, smoothstep(0.14, 0.86, tLum));
+  }
 
   // lens falloff (cos^4 over a ~35 deg field)
   vec2 vc = (v_uv - 0.5) * vec2(1.0, u_viewRect.w / u_viewRect.z);
@@ -765,7 +944,8 @@ void main() {
   float lg = log(max(y * u_lvScale, 1e-7)) * 0.4342945;
   float scot = u_mesopic.z * smoothstep(0.0, 1.0, (u_mesopic.x - lg) / (u_mesopic.x - u_mesopic.y));
   c = mix(c, u_scotTint * y, scot);
-  c = shoulder(c * 0.985 + u_glare);
+  vec3 wxGlare = u_glare + vec3(0.014, 0.016, 0.018) * u_wx.y * (1.0 - u_point.w);
+  c = shoulder(c * 0.985 + wxGlare);
   if (u_grade.x > 0.0) {
     float Y = dot(c, vec3(0.2126, 0.7152, 0.0722));
     vec3 chroma = mix(vec3(${GARDEN_GRADE.dark.join(", ")}), vec3(${GARDEN_GRADE.light.join(", ")}), smoothstep(0.1, 0.9, Y / u_grade.y));
@@ -779,9 +959,7 @@ void main() {
 }
 `;
 
-// dust motes: specks 0.15-0.9 m out from the wall, slightly out of focus.
-// Each is lit only if the sun reaches it (the canopy's shadow at its own
-// footprint), so they wink on and off as they drift through the beams.
+// dust motes in sunbeams, or slow out-of-focus snow flurries drifting in the wind
 const MOTE_VS = /* glsl */ `#version 300 es
 precision highp float;
 ${WIND_NOISE_GLSL}
@@ -792,6 +970,7 @@ uniform vec2 u_proj;
 uniform vec3 u_mote;
 uniform float u_px;
 uniform float u_nearD;
+uniform float u_snow;
 uniform vec4 u_gust;
 uniform vec4 u_gustP;
 out vec3 v_col;
@@ -802,34 +981,51 @@ void main() {
   vec3 h2 = h3(id + 91.0);
   vec2 span = u_viewRect.zw + 0.3;
   float t = u_time;
-  float wv = wind(vec3(0.0, h.y, 0.4));
-  float x = h.x * span.x + t * (0.015 + 0.02 * h2.x) * wv + 0.05 * fbm3(t * 0.11 + id * 3.7);
-  float y = h.y * span.y + t * (0.004 + 0.004 * h2.y) + 0.04 * fbm3(t * 0.09 + id * 5.3);
+  float x;
+  float y;
+  float d;
+  if (u_snow > 0.05) {
+    float wx = clamp(u_wind.z, -1.0, 1.0);
+    x = h.x * span.x + t * (0.032 + 0.068 * h2.x) * (0.35 * sign(wx + 0.001) + 0.85 * wx) + 0.055 * sin(t * (0.75 + 0.55 * h2.z) + id * 4.1);
+    y = h.y * span.y - t * (0.072 + 0.078 * h2.y) + 0.025 * fbm3(t * 0.12 + id * 5.3);
+    d = 0.18 + 0.78 * h.z;
+  } else {
+    float wv = wind(vec3(0.0, h.y, 0.4));
+    x = h.x * span.x + t * (0.015 + 0.02 * h2.x) * wv + 0.05 * fbm3(t * 0.11 + id * 3.7);
+    y = h.y * span.y + t * (0.004 + 0.004 * h2.y) + 0.04 * fbm3(t * 0.09 + id * 5.3);
+    d = 0.15 + 0.75 * h.z + 0.05 * fbm3(t * 0.07 + id);
+  }
   vec2 p = mod(vec2(x, y), span) - 0.5 * span;
   if (u_gustP.x > 0.001) {
     vec2 dp = p - u_gust.xy;
     p += u_gust.zw * (0.06 * u_gustP.x * exp(-dot(dp, dp) / 0.32));
   }
-  float d = 0.15 + 0.75 * h.z + 0.05 * fbm3(t * 0.07 + id);
   vec2 foot = p - d * u_proj;
   vec4 oc = textureLod(u_occ, (foot - u_occRect.xy) / u_occRect.zw, 1.0);
   float T = (d < u_nearD ? 1.0 - oc.x : 1.0) * (1.0 - oc.y) * (1.0 - oc.z) * (1.0 - oc.w);
-  float glint = 0.55 + 0.45 * fbm3(t * (0.7 + h2.z) + id * 13.0);
-  v_col = u_mote * T * T * glint * (0.5 + h2.x);
-  gl_PointSize = (2.0 + 5.0 * d) * u_px / 350.0;
+  if (u_snow > 0.05) {
+    v_col = u_mote * mix(0.45, 1.0, T) * (0.45 + 0.55 * h2.x);
+    gl_PointSize = (7.0 + 21.0 * d) * u_px / 350.0;
+  } else {
+    float glint = 0.55 + 0.45 * fbm3(t * (0.7 + h2.z) + id * 13.0);
+    v_col = u_mote * T * T * glint * (0.5 + h2.x);
+    gl_PointSize = (2.0 + 5.0 * d) * u_px / 350.0;
+  }
   gl_Position = vec4(p / (0.5 * u_viewRect.zw), 0.0, 1.0);
 }
 `;
 
 const MOTE_FS = /* glsl */ `#version 300 es
 precision highp float;
+uniform float u_snow;
 in vec3 v_col;
 out vec4 o;
 void main() {
   vec2 q = gl_PointCoord * 2.0 - 1.0;
   float r = dot(q, q);
   if (r > 1.0) discard;
-  o = vec4(v_col * smoothstep(1.0, 0.55, r), 1.0);
+  float a = u_snow > 0.05 ? exp(-r * 2.15) * smoothstep(1.0, 0.05, r) : smoothstep(1.0, 0.55, r);
+  o = vec4(v_col * a, 1.0);
 }
 `;
 
@@ -860,15 +1056,16 @@ function locs<T extends string>(gl: WebGL2RenderingContext, p: WebGLProgram, nam
   return Object.fromEntries(names.map((n) => [n, gl.getUniformLocation(p, n)])) as Record<T, WebGLUniformLocation | null>;
 }
 
-const OCC_U = ["u_time", "u_proj", "u_point", "u_ptW", "u_occRect", "u_texel", "u_atlas", "u_k", "u_logDepth", "u_penJ", "u_penD", "u_depths", "u_chanOn", "u_treePos", "u_treeX", "u_treeSeed", "u_treeClear", "u_splitVar", "u_gust", "u_gustP"] as const;
+const OCC_U = ["u_time", "u_wind", "u_proj", "u_point", "u_ptW", "u_occRect", "u_texel", "u_atlas", "u_k", "u_logDepth", "u_penJ", "u_penD", "u_depths", "u_chanOn", "u_treePos", "u_treeX", "u_treeSeed", "u_treeClear", "u_splitVar", "u_gust", "u_gustP"] as const;
 const BIRD_U = ["u_proj", "u_occRect", "u_bird", "u_birdB"] as const;
 const LIGHT_U = [
   "u_occ", "u_occCar", "u_occRect", "u_occTexel", "u_viewRect", "u_K", "u_lod", "u_on", "u_fade", "u_an", "u_gMaj", "u_gMin", "u_layerOn", "u_key", "u_skyHide",
   "u_skyR", "u_skyLod", "u_skyFar", "u_dome", "u_domeTint", "u_meter", "u_limbDark", "u_glass", "u_glassProj",
   "u_point", "u_direct", "u_sky", "u_bounce", "u_fill", "u_albedo", "u_tau", "u_tauG", "u_glare", "u_scotTint",
   "u_mesopic", "u_lvScale", "u_grade", "u_frame", "u_debug", "u_carOn", "u_carPos", "u_carHead", "u_car", "u_carPair", "u_carLod",
+  "u_eye", "u_wx", "u_wxP", "u_wxTint",
 ] as const;
-const MOTE_U = ["u_time", "u_occ", "u_occRect", "u_viewRect", "u_proj", "u_mote", "u_px", "u_nearD", "u_gust", "u_gustP"] as const;
+const MOTE_U = ["u_time", "u_wind", "u_occ", "u_occRect", "u_viewRect", "u_proj", "u_mote", "u_px", "u_nearD", "u_snow", "u_gust", "u_gustP"] as const;
 
 const cross = (a: Vec3, b: Vec3): Vec3 => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
 const normalize = (a: Vec3): Vec3 => {
@@ -1250,6 +1447,80 @@ function finishScene(
     lightDirty = true;
   };
 
+  // ---- live Hamilton weather state (smoothly damped over ~1.2 s when live data arrives)
+  type WxState = {
+    cloudCover: number;
+    fog: number;
+    rain: number;
+    snow: number;
+    storm: number;
+    windAmp: number;
+    gustBoost: number;
+    phaseSpeed: number;
+    windDirX: number;
+    windDirZ: number;
+  };
+  const wxFromPlace = (p?: PlaceWeather): WxState => {
+    if (!p) {
+      return {
+        cloudCover: CLEAR_SKY_WEATHER.cloudCover,
+        fog: CLEAR_SKY_WEATHER.fog,
+        rain: CLEAR_SKY_WEATHER.rain,
+        snow: CLEAR_SKY_WEATHER.snow,
+        storm: CLEAR_SKY_WEATHER.storm,
+        windAmp: 1.0,
+        gustBoost: 1.0,
+        phaseSpeed: 1.0,
+        windDirX: 0.94,
+        windDirZ: -0.34,
+      };
+    }
+    const mph = Math.max(0, p.windMph);
+    const gust = Math.max(mph, p.gustMph);
+    const gustDelta = Math.max(0, gust - mph);
+    // calm 0-5 mph (0.45-0.70x), moderate 6-15 mph (0.70-1.32x), breezy/windy 16-35+ mph (1.32-2.05x)
+    const windAmp =
+      mph <= 5
+        ? 0.45 + (mph / 5) * 0.25
+        : mph <= 15
+          ? 0.7 + ((mph - 5) / 10) * 0.62
+          : Math.min(2.05, 1.32 + Math.min(1, (mph - 15) / 20) * 0.73);
+    const phaseSpeed =
+      mph <= 5
+        ? 0.66 + (mph / 5) * 0.18
+        : mph <= 15
+          ? 0.84 + ((mph - 5) / 10) * 0.36
+          : Math.min(1.56, 1.2 + Math.min(1, (mph - 15) / 20) * 0.36);
+    const gustBoost = Math.min(1.85, windAmp * 0.86 + Math.min(0.65, gustDelta * 0.04));
+    // meteorological windDeg is "from"; air travels toward windDeg + 180 deg
+    const rad = (((p.windDeg + 180) % 360) - WALL_AZ) * (Math.PI / 180);
+    return {
+      cloudCover: p.cloudCover,
+      fog: p.fog,
+      rain: p.rain,
+      snow: p.snow,
+      storm: p.storm,
+      windAmp,
+      gustBoost,
+      phaseSpeed,
+      windDirX: -Math.sin(rad),
+      windDirZ: Math.cos(rad),
+    };
+  };
+  const wx: WxState = wxFromPlace(opts.weather);
+  let wxTarget: WxState = { ...wx };
+  let wxTransitioning = false;
+  const wxSky: SkyWeather = {
+    cloudCover: wx.cloudCover,
+    fog: wx.fog,
+    rain: wx.rain,
+    snow: wx.snow,
+    storm: wx.storm,
+    cloudBreath: 0,
+  };
+  let cloudBreath = 0;
+  let lastBreathNow = 0;
+
   // ---- the light, recomputed twice a second (every frame when ?speed is up)
   let light: Light | null = null;
   let lightClock = -Infinity;
@@ -1284,6 +1555,8 @@ function finishScene(
     gl.uniform2f(uLight.u_skyLod, Math.max(0, Math.log2((c0 / texel) * 0.5)), Math.max(0, Math.log2((c1 / texel) * 0.5)));
     gl.uniform2f(uLight.u_skyFar, Math.min(1, Math.max(0, r0 / cap - 1)), Math.min(1, Math.max(0, r1 / cap - 1)));
   };
+
+  const OV_SOFT = [2.15, 2.0, 1.65, 1.3] as const;
 
   const deriveLight = (L: Light) => {
     const lampKey = L.key === "lamp";
@@ -1320,11 +1593,20 @@ function finishScene(
     const held = Math.max(1, (k[2] / Math.max(L.graze, 0.01)) ** 2);
     const faint = lampKey ? 0 : 1 - L.cast;
 
+    // overcast widens the solar penumbra into a velvety diffuse sky lobe (never affects the close street lamp)
+    const ov = smooth(0.22, 0.94, wx.cloudCover);
+    const pc = smooth(0.22, 0.5, wx.cloudCover) * (1 - smooth(0.68, 0.92, wx.cloudCover));
+    const snowCrisp = 1 - 0.28 * wx.snow;
+    const breathSoft = 1 - 0.1 * pc * cloudBreath;
+
     for (let i = 0; i < 4; i++) {
       const z = depths[i];
       layerOn[i] = lampKey && z >= D * 0.9 ? 0 : 1;
       const tanR = lampKey ? (LAMP.lensR * D) / (Math.max(D - z, 0.5) * lampD) : Math.tan(L.radius);
-      let kk = z * tanR;
+      const wxSoft = lampKey
+        ? 1
+        : (1 + (OV_SOFT[i] - 1) * ov * snowCrisp + 0.18 * pc + (i > 0 ? 0.35 : 0.15) * wx.fog) * breathSoft;
+      let kk = z * tanR * wxSoft;
       const long = kk * hMax;
       const cap = MARGIN * 0.9;
       fade[i] = Math.max(faint, long * held > cap ? Math.min(1, ((long * held) / cap - 1) * 0.8) : 0);
@@ -1351,7 +1633,8 @@ function finishScene(
       gMin[i * 2] = (-fMin * texel * ay) / rect[2];
       gMin[i * 2 + 1] = (fMin * texel * ax) / rect[3];
     }
-    const penScale = lampKey ? (LAMP.lensR * D) / lampD : Math.tan(L.radius);
+    const twigSoft = lampKey ? 1 : 1 + 0.55 * ov * snowCrisp + 0.1 * pc;
+    const penScale = lampKey ? (LAMP.lensR * D) / lampD : Math.tan(L.radius) * twigSoft;
     penJ[0] = j1x * penScale;
     penJ[1] = j1y * penScale;
     penJ[2] = j2x * penScale;
@@ -1377,7 +1660,7 @@ function finishScene(
     const glassKey = L.key === "glass";
     gl.uniform4f(uLight.u_glass, glassKey ? 1 : 0, GLASS.dist, (GLASS.dist * Math.tan(L.radius) * 1.4) / GLASS.cell[0], GLASS.top - canopy.eye);
     gl.uniform2fv(uLight.u_glassProj, L.glassProj);
-    gl.uniform1f(uLight.u_limbDark, lampKey ? 0 : L.limbDark);
+    gl.uniform1f(uLight.u_limbDark, lampKey ? 0 : L.limbDark * (1 - 0.52 * ov));
     gl.uniform4fv(uLight.u_point, point);
     gl.uniform3fv(uLight.u_direct, L.direct);
     gl.uniform3fv(uLight.u_sky, L.sky);
@@ -1385,13 +1668,28 @@ function finishScene(
     gl.uniform3fv(uLight.u_fill, L.fill);
     gl.uniform1f(uLight.u_lvScale, L.lvScale);
     gl.uniform2f(uLight.u_grade, L.gradeK, L.litY);
+    gl.uniform4f(uLight.u_wx, wx.cloudCover, wx.fog, wx.rain, wx.snow);
+    gl.uniform3fv(uLight.u_wxTint, weatherPlasterTint(wxSky, L.point));
     gl.useProgram(birdProg);
     gl.uniform2fv(uBird.u_proj, proj);
     gl.useProgram(moteProg);
     gl.uniform2fv(uMote.u_proj, proj);
-    const m = L.key === "sun" ? 0.045 * smooth(0, 0.3, lum(L.direct)) : 0;
-    gl.uniform3f(uMote.u_mote, L.direct[0] * m, L.direct[1] * m, L.direct[2] * m);
-    moteOn = m > 0;
+    if (wx.snow > 0.05) {
+      const sm = 0.115 * smooth(0.05, 0.7, wx.snow);
+      if (lampKey) {
+        gl.uniform3f(uMote.u_mote, L.direct[0] * sm * 0.75, L.direct[1] * sm * 0.75, L.direct[2] * sm * 0.75);
+      } else {
+        gl.uniform3f(uMote.u_mote, 0.92 * sm, 0.96 * sm, 1.0 * sm);
+      }
+      gl.uniform1f(uMote.u_snow, wx.snow);
+      moteOn = true;
+    } else {
+      const clearM = 1 - smooth(0.22, 0.72, wx.cloudCover);
+      const m = L.key === "sun" ? 0.045 * smooth(0, 0.3, lum(L.direct)) * clearM : 0;
+      gl.uniform3f(uMote.u_mote, L.direct[0] * m, L.direct[1] * m, L.direct[2] * m);
+      gl.uniform1f(uMote.u_snow, 0);
+      moteOn = m > 0.0005;
+    }
     cullTrees(visKey, proj, point, ptW);
   };
   let moteOn = false;
@@ -1402,7 +1700,7 @@ function finishScene(
   const birdB = new Float32Array(12);
   const birds = (t: number, L: Light) => {
     birdB.fill(0);
-    if (L.key !== "sun" || lum(L.direct) < 0.2) return false;
+    if (L.key !== "sun" || lum(L.direct) < 0.2 || wx.rain > 0.25 || wx.snow > 0.25 || wx.storm > 0.1) return false;
     let idx = 0;
     for (let back = 0; back < 2; back++) {
       const slot = birdSlot(t - back * (opts.event === "bird" ? 6 : 40), opts.event === "bird");
@@ -1489,9 +1787,18 @@ function finishScene(
     return false;
   };
 
-  // start the wind clock from the calm t = 4.0 pose the sketch draws, anchored on the first animated frame
-  let startT = -1;
+  // integrate wind phase smoothly from the calm t = 4.0 sketch pose so live speed changes never scrub-jump
+  let windPhase = 4.0;
+  let wxTime = 14.0;
   let frame = 0;
+
+  // human eye-focus clarity cursor state: eases 0 -> 1 (~380 ms) on hover, 1 -> 0 (~520 ms) on leave
+  let eyeTargetX = 0.5;
+  let eyeTargetY = 0.5;
+  let eyeTargetOn = 0;
+  let eyeX = 0.5;
+  let eyeY = 0.5;
+  let eyeW = 0;
 
   // tactile pointer breeze state: critically-damped decay back to natural wind over ~1.8 s
   let gustX = 0;
@@ -1531,6 +1838,7 @@ function finishScene(
     {
       gl.useProgram(twigProg);
       gl.uniform1f(uTwig.u_time, time);
+      gl.uniform4f(uTwig.u_wind, wx.windAmp, wx.gustBoost, wx.windDirX, wx.windDirZ);
       gl.uniform2fv(uTwig.u_proj, pr);
       gl.uniform4fv(uTwig.u_point, pt);
       gl.uniform1f(uTwig.u_ptW, w);
@@ -1561,6 +1869,7 @@ function finishScene(
     {
       gl.useProgram(leafProg);
       gl.uniform1f(uLeaf.u_time, time);
+      gl.uniform4f(uLeaf.u_wind, wx.windAmp, wx.gustBoost, wx.windDirX, wx.windDirZ);
       gl.uniform2fv(uLeaf.u_proj, pr);
       gl.uniform4fv(uLeaf.u_point, pt);
       gl.uniform1f(uLeaf.u_ptW, w);
@@ -1596,6 +1905,69 @@ function finishScene(
   const draw = (now: number) => {
     const dt = lastDrawNow ? Math.min(0.1, Math.max(0, (now - lastDrawNow) / 1000)) : 0;
     lastDrawNow = now;
+    if (!opts.still && running) {
+      windPhase = (windPhase + dt * wx.phaseSpeed) % 20000;
+      wxTime = (wxTime + dt) % 20000;
+    }
+    if (!opts.still && wxTransitioning && dt > 0) {
+      const k = 1 - Math.exp(-dt / 0.42);
+      wx.cloudCover += (wxTarget.cloudCover - wx.cloudCover) * k;
+      wx.fog += (wxTarget.fog - wx.fog) * k;
+      wx.rain += (wxTarget.rain - wx.rain) * k;
+      wx.snow += (wxTarget.snow - wx.snow) * k;
+      wx.storm += (wxTarget.storm - wx.storm) * k;
+      wx.windAmp += (wxTarget.windAmp - wx.windAmp) * k;
+      wx.gustBoost += (wxTarget.gustBoost - wx.gustBoost) * k;
+      wx.phaseSpeed += (wxTarget.phaseSpeed - wx.phaseSpeed) * k;
+      wx.windDirX += (wxTarget.windDirX - wx.windDirX) * k;
+      wx.windDirZ += (wxTarget.windDirZ - wx.windDirZ) * k;
+      const dl = Math.hypot(wx.windDirX, wx.windDirZ) || 1;
+      wx.windDirX /= dl;
+      wx.windDirZ /= dl;
+      const err = Math.max(
+        Math.abs(wxTarget.cloudCover - wx.cloudCover),
+        Math.abs(wxTarget.fog - wx.fog),
+        Math.abs(wxTarget.rain - wx.rain),
+        Math.abs(wxTarget.snow - wx.snow),
+        Math.abs(wxTarget.storm - wx.storm),
+        Math.abs(wxTarget.windAmp - wx.windAmp),
+        Math.abs(wxTarget.phaseSpeed - wx.phaseSpeed),
+      );
+      if (err < 0.0015) {
+        Object.assign(wx, wxTarget);
+        wxTransitioning = false;
+      }
+      wxSky.cloudCover = wx.cloudCover;
+      wxSky.fog = wx.fog;
+      wxSky.rain = wx.rain;
+      wxSky.snow = wx.snow;
+      wxSky.storm = wx.storm;
+      light = null;
+      lightDirty = true;
+    }
+    if (!opts.still && running && wx.cloudCover > 0.25 && wx.cloudCover < 0.88) {
+      if (now - lastBreathNow >= 180) {
+        lastBreathNow = now;
+        // ~21-24 s gentle drifting cloud-light breath
+        cloudBreath = 0.62 * Math.sin(wxTime * 0.29) + 0.38 * Math.sin(wxTime * 0.18 + 1.9);
+        wxSky.cloudBreath = cloudBreath;
+        light = null;
+        lightDirty = true;
+      }
+    } else if (cloudBreath !== 0) {
+      cloudBreath = 0;
+      wxSky.cloudBreath = 0;
+      light = null;
+      lightDirty = true;
+    }
+    if (!opts.still && (eyeTargetOn > 0 || eyeW > 0.001) && dt > 0) {
+      const tau = eyeTargetOn > eyeW ? 0.145 : 0.195;
+      eyeW += (eyeTargetOn - eyeW) * (1 - Math.exp(-dt / tau));
+      const pFollow = 1 - Math.exp(-dt * 14.0);
+      eyeX += (eyeTargetX - eyeX) * pFollow;
+      eyeY += (eyeTargetY - eyeY) * pFollow;
+      if (eyeTargetOn === 0 && eyeW < 0.0015) eyeW = 0;
+    }
     if (!opts.still && (gustAmp > 0 || gustRadAmp > 0)) {
       const follow = 1 - Math.exp(-dt * 9.5);
       const decay = Math.exp(-dt * 2.15);
@@ -1620,7 +1992,7 @@ function finishScene(
     }
     const c = opts.clock();
     if (!light || Math.abs(c - lightClock) >= 500 || (light.lampOn > 0 && light.lampOn < 1)) {
-      light = lightAt(c, tone);
+      light = lightAt(c, tone, wxSky);
       lightClock = c;
       lightDirty = true;
     }
@@ -1629,8 +2001,7 @@ function finishScene(
       deriveLight(L);
       lightDirty = false;
     }
-    if (!opts.still && running && startT < 0) startT = now;
-    const time = opts.still || startT < 0 ? 4.0 : (4.0 + (now - startT) / 1000) % 20000;
+    const time = opts.still ? 4.0 : windPhase;
     const evT = eventT0 + now / 1000;
     const birdsOn = !opts.still && birds(evT, L);
     const carActive = !opts.still && updateCar(evT, L);
@@ -1659,6 +2030,8 @@ function finishScene(
     gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, occ);
     gl.uniform1f(uLight.u_frame, opts.still ? 0 : frame % 997);
+    gl.uniform4f(uLight.u_eye, eyeX, eyeY, eyeW, 0);
+    gl.uniform4f(uLight.u_wxP, wxTime, wx.windDirX, wx.storm, 0);
     gl.uniform1f(uLight.u_carOn, carActive ? 1 : 0);
     if (carActive) {
       gl.uniform3fv(uLight.u_carPos, carPos);
@@ -1670,10 +2043,11 @@ function finishScene(
     gl.bindVertexArray(quadVao);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
 
-    // ---- dust in the sunbeams
+    // ---- dust in the sunbeams or drifting winter snow flurries
     if (moteOn && !opts.debug) {
       gl.useProgram(moteProg);
-      gl.uniform1f(uMote.u_time, time);
+      gl.uniform1f(uMote.u_time, wx.snow > 0.05 ? wxTime : time);
+      gl.uniform4f(uMote.u_wind, wx.windAmp, wx.gustBoost, wx.windDirX, wx.windDirZ);
       gl.uniform4f(uMote.u_gust, gustX, gustY, gustDx, gustDy);
       gl.uniform4f(uMote.u_gustP, gustAmp, gustRadAmp, gustRadR, 0);
       gl.enable(gl.BLEND);
@@ -1742,6 +2116,7 @@ function finishScene(
       window.clearTimeout(timer);
       timer = 0;
       if (on) {
+        lastDrawNow = 0;
         next = performance.now() - 1000 / FPS;
         tick();
       }
@@ -1784,6 +2159,52 @@ function finishScene(
         gustRadAmp = Math.min(1.05, Math.max(gustRadAmp, radial));
         gustRadR = 0.08;
       }
+    },
+    setWeather(weather, immediate = false) {
+      if (lost) return;
+      wxTarget = wxFromPlace(weather);
+      if (immediate || opts.still || !ready) {
+        Object.assign(wx, wxTarget);
+        wxSky.cloudCover = wx.cloudCover;
+        wxSky.fog = wx.fog;
+        wxSky.rain = wx.rain;
+        wxSky.snow = wx.snow;
+        wxSky.storm = wx.storm;
+        wxTransitioning = false;
+        light = null;
+        lightDirty = true;
+        if (opts.still && occW) renderStill();
+        return;
+      }
+      wxTransitioning = true;
+    },
+    focus(ex, ey, active) {
+      if (opts.still || lost) return;
+      const cx = Math.min(1, Math.max(0, ex));
+      const cy = Math.min(1, Math.max(0, ey));
+      if (active) {
+        if (eyeW < 0.01) {
+          eyeX = cx;
+          eyeY = cy;
+        }
+        eyeTargetX = cx;
+        eyeTargetY = cy;
+        eyeTargetOn = 1;
+      } else {
+        eyeTargetOn = 0;
+      }
+    },
+    resetPose() {
+      windPhase = 4.0;
+      gustAmp = 0;
+      gustRadAmp = 0;
+      gustDx = 0;
+      gustDy = 0;
+      gustVx = 0;
+      gustVy = 0;
+      eyeTargetOn = 0;
+      eyeW = 0;
+      lastDrawNow = 0;
     },
     dispose() {
       window.clearTimeout(timer);

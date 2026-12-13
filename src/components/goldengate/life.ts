@@ -197,15 +197,16 @@ export function spawnGull(nowMs: number, nx: number, ny: number, view: View) {
   g.seed = seed;
 }
 
-/** The birds in the air at second t (sim time); none at night. */
-export function birds(t: number, sunAlt: number, view: View, realMs = -1): Bird[] {
+/** The birds in the air at second t (sim time); none at night or in heavy storms. */
+export function birds(t: number, sunAlt: number, view: View, realMs = -1, rain = 0, storm = 0): Bird[] {
   _birdsOut.length = 0;
   if (sunAlt < -5.5) return _birdsOut;
   const bottom = view.bottom ?? -6;
   const vx = Math.sin(view.az * D2R), vy = Math.cos(view.az * D2R);
   const acrossX = vy, acrossY = -vx;
   const tanHalf = Math.tan(view.halfW * D2R);
-  const active = sunAlt < 14 ? 1 : 0.78;
+  const weatherCalm = clamp01(1 - rain * 0.85 - storm * 1.2);
+  const active = (sunAlt < 14 ? 1 : 0.78) * weatherCalm;
 
   // Brown pelicans gliding in a loose undulating echelon low over the bay
   // narrows — slow wingbeats passing down the line followed by bowed-wing glides
@@ -357,10 +358,10 @@ const SAIL_TRACKS = [
 const _sailPool: Sailboat[] = SAIL_TRACKS.map(() => ({ x: 0, y: 0, dx: 1, dy: 0, h: 12 }));
 const _sailsOut: Sailboat[] = [];
 
-/** 2-3 tiny crisp sailboats with subtle V-wakes gliding across the bay by day */
-export function sailboats(t: number, sunAlt: number): Sailboat[] {
+/** 2-3 tiny crisp sailboats with subtle V-wakes gliding across the bay by day (none in rainstorms or gales) */
+export function sailboats(t: number, sunAlt: number, rain = 0, storm = 0, windMph = 10): Sailboat[] {
   _sailsOut.length = 0;
-  if (sunAlt < 0.5) return _sailsOut;
+  if (sunAlt < 0.5 || rain > 0.45 || storm > 0.25 || windMph > 26) return _sailsOut;
   for (let i = 0; i < SAIL_TRACKS.length; i++) {
     const tr = SAIL_TRACKS[i];
     // back-and-forth slow tack along the channel, deterministic from sim time
@@ -771,7 +772,8 @@ const norm3 = (a: Vec3): Vec3 => {
   return [a[0] / l, a[1] / l, a[2] / l];
 };
 
-export function contrails(ms: number, sun: Vec3, sunE0: Vec3, ambUp: Vec3, fog: number): Contrail[] {
+export function contrails(ms: number, sun: Vec3, sunE0: Vec3, ambUp: Vec3, fog: number, cloudCover = 0): Contrail[] {
+  if (cloudCover > 0.78) return [];
   const t = ms / 1000;
   const day = Math.floor(ms / 86400e3);
   const persistent = hash(day, 301) < 0.45;
@@ -812,7 +814,8 @@ export function contrails(ms: number, sun: Vec3, sunE0: Vec3, ambUp: Vec3, fog: 
     rgb = add3(rgb, ambUp, 0.25 / Math.PI);
     const m = airmass(view[2]);
     rgb = [rgb[0] * Math.exp(-TAU[0] * m * 0.35), rgb[1] * Math.exp(-TAU[1] * m * 0.35), rgb[2] * Math.exp(-TAU[2] * m * 0.35)];
-    out.push({ a, b, wa, wb, rgb, tau: (0.12 + 0.22 * hash(n, 307)) * fade * (1 - fog * 0.5) });
+    const cloudFade = 1 - clamp01((cloudCover - 0.35) / 0.43);
+    out.push({ a, b, wa, wb, rgb, tau: (0.12 + 0.22 * hash(n, 307)) * fade * (1 - fog * 0.5) * cloudFade });
   }
   return out;
 }

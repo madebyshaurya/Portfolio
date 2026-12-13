@@ -18,7 +18,7 @@ export function smarten(s: string): string {
   return out;
 }
 
-/** a stretch of text with the same link, marks and age-ness throughout */
+/** a stretch of text with the same link, marks, and age-ness throughout */
 export type Piece = { text: string; marks: number[]; age: boolean };
 
 export type Run =

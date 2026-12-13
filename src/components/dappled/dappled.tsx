@@ -2,11 +2,12 @@
 
 import { useCallback, useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { freshSeed, getPaperHeightField } from "@/components/pencil";
+import { fallbackWeather, fetchLiveWeather, readWeatherOverride, type PlaceWeather } from "@/lib/weather";
 import { getCanopyAsync, type Canopy } from "./canopy";
 import type { Scene, SceneOptions } from "./scene";
 import { DappledSketch } from "./sketch";
 import { buildDappledSketchAsync, type DappledSketchData } from "./sketch-geometry";
-import { css, fallbackScript, lightAt, wallColours } from "./sky";
+import { css, fallbackScript, lightAt, wallColours, type SkyWeather } from "./sky";
 
 export type DappledProps = {
   /** paper: cream light, slate shadow. garden: the same light through greener leaves */
@@ -49,6 +50,16 @@ const yieldTask = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
  * skipped and a single still frame is shown directly. Without WebGL2 the finished
  * pencil sketch stays.
  */
+const toSkyWeather = (w: PlaceWeather): SkyWeather => ({
+  cloudCover: w.cloudCover,
+  fog: w.fog,
+  rain: w.rain,
+  snow: w.snow,
+  storm: w.storm,
+});
+
+const clamp01 = (v: number) => Math.min(1, Math.max(0, v));
+
 export function Dappled({ tone = "paper", className = "", children }: DappledProps) {
   const rootRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -57,9 +68,11 @@ export function Dappled({ tone = "paper", className = "", children }: DappledPro
   const [sketchData, setSketchData] = useState<DappledSketchData | null>(null);
   const [sketchActive, setSketchActive] = useState(false);
   const [sketchInstant, setSketchInstant] = useState(false);
-  const [visitSeed] = useState(() => (typeof window === "undefined" ? 4835 : freshSeed()));
+  const [sketchRun, setSketchRun] = useState(0);
+  const visitSeedRef = useRef(0);
 
   const gatesRef = useRef({
+    phase: "idle" as Phase,
     firstFrame: false,
     sketchReady: false,
     sketchDone: false,
@@ -75,14 +88,17 @@ export function Dappled({ tone = "paper", className = "", children }: DappledPro
     g.developing = true;
     window.clearTimeout(g.unmountTimer);
     if (g.reduced) {
+      g.phase = "developed";
       setPhase("developed");
       setSketchData(null);
       g.sync();
       return;
     }
+    g.phase = "developing";
     setPhase("developing");
     g.sync();
     g.unmountTimer = window.setTimeout(() => {
+      g.phase = "developed";
       setPhase("developed");
       setSketchData(null);
       g.sync();
@@ -115,13 +131,37 @@ export function Dappled({ tone = "paper", className = "", children }: DappledPro
 
     const reduce = window.matchMedia("(prefers-reduced-motion: reduce)");
     const still = reduce.matches;
+    if (!visitSeedRef.current) visitSeedRef.current = freshSeed();
     const gates = gatesRef.current;
+    gates.phase = "idle";
     gates.firstFrame = false;
     gates.sketchReady = still;
     gates.sketchDone = false;
     gates.developing = false;
     gates.reduced = still;
     window.clearTimeout(gates.unmountTimer);
+
+    // Live Hamilton weather: honour ?wx= / ?wind= immediately on frame 0; otherwise
+    // start with calm defaults so first paint and sketch are never delayed, then
+    // damp live Open-Meteo weather smoothly into the WebGL scene over ~1.2 s.
+    const overrideWx = readWeatherOverride("hamilton");
+    const initialWx: PlaceWeather = overrideWx ?? {
+      ...fallbackWeather("hamilton", t0),
+      kind: "clear",
+      label: "clear",
+      code: 0,
+      cloudCover: 0.1,
+      fog: 0,
+      rain: 0,
+      snow: 0,
+      storm: 0,
+      windMph: 9,
+      windKmh: 14,
+      gustMph: 13,
+      live: false,
+    };
+    let activeWx: PlaceWeather = initialWx;
+    let pendingLiveWx: PlaceWeather | null = null;
 
     let scene: Scene | null = null;
     let makeAsync:
@@ -132,6 +172,7 @@ export function Dappled({ tone = "paper", className = "", children }: DappledPro
     let inView = false;
     let covered = false;
     let started = false;
+    let replaying = false;
     let resizeTimer = 0;
     let lastSketchW = 0;
     let lastSketchH = 0;
@@ -143,14 +184,30 @@ export function Dappled({ tone = "paper", className = "", children }: DappledPro
     let lastPaint = 0;
     const paintFallback = () => {
       lastPaint = performance.now();
-      const light = lightAt(clock(), tone);
-      const { lit, shade } = wallColours(light, tone);
+      const sw = toSkyWeather(activeWx);
+      const light = lightAt(clock(), tone, sw);
+      const { lit, shade } = wallColours(light, tone, sw);
       root.style.setProperty("--dp-lit", css(lit));
       root.style.setProperty("--dp-shade", css(shade));
       root.dataset.light = light.phase;
+      root.dataset.weather = activeWx.kind;
       if (still && inView && !document.hidden) scene?.redraw();
     };
     paintFallback();
+
+    if (!overrideWx) {
+      void fetchLiveWeather().then((bundle) => {
+        if (disposed || !bundle?.hamilton) return;
+        activeWx = bundle.hamilton;
+        root.dataset.weather = activeWx.kind;
+        if (scene) {
+          scene.setWeather(activeWx, still);
+        } else {
+          pendingLiveWx = activeWx;
+        }
+        if (!covered || still) paintFallback();
+      });
+    }
 
     let fallbackTimer = 0;
     const syncFallback = () => {
@@ -195,14 +252,18 @@ export function Dappled({ tone = "paper", className = "", children }: DappledPro
           atMs: sketchAtMs,
           width: rw,
           height: rh,
-          seed: visitSeed,
+          seed: visitSeedRef.current,
         },
         () => disposed || myBuild !== sketchBuildId,
       );
       if (!built || disposed || myBuild !== sketchBuildId) return;
       if (instant) setSketchInstant(true);
       setSketchData(built);
-      setPhase((p) => (p === "idle" ? "sketch" : p));
+      setPhase((p) => {
+        const next = p === "idle" ? "sketch" : p;
+        gates.phase = next;
+        return next;
+      });
     };
 
     const startWebGL = async () => {
@@ -216,6 +277,7 @@ export function Dappled({ tone = "paper", className = "", children }: DappledPro
           clock,
           still,
           canopy: sharedCanopy,
+          weather: initialWx,
           debug: Number(params.get("dpdebug")) || 0,
           event: ev === "bird" || ev === "car" ? ev : undefined,
           onReady: () => {
@@ -237,12 +299,20 @@ export function Dappled({ tone = "paper", className = "", children }: DappledPro
         if (still) {
           sketchAtMs = clock();
           await buildSketchForBox(true);
-          if (!disposed) setPhase("sketch");
+          if (!disposed) {
+            gates.phase = "sketch";
+            setPhase("sketch");
+          }
         }
         return;
       }
       scene = made;
       size();
+      if (pendingLiveWx) {
+        const live = pendingLiveWx;
+        pendingLiveWx = null;
+        scene.setWeather(live, still);
+      }
       sync();
     };
 
@@ -258,6 +328,7 @@ export function Dappled({ tone = "paper", className = "", children }: DappledPro
       sketchAtMs = clock();
       if (!still) {
         void buildSketchForBox(true);
+        gates.phase = "sketch";
         setPhase("sketch");
       }
       syncFallback();
@@ -336,23 +407,42 @@ export function Dappled({ tone = "paper", className = "", children }: DappledPro
     );
     seen.observe(root);
 
-    // tactile pointer breeze: gentle directional impulse on move and soft radial gust on click,
-    // disabled under prefers-reduced-motion; caches box rect so pointermove never forces layout
+    // tactile pointer breeze + human eye-focus optical clarity on hover + quiet double-click
+    // sketch replay; disabled under prefers-reduced-motion; caches box rect so pointermove
+    // never forces layout and pointerleave returns to 0 idle work
     let boxRect: DOMRect | null = null;
     let lastPx = 0;
     let lastPy = 0;
     let lastPt = 0;
+    let lastEx = 0.5;
+    let lastEy = 0.5;
     const refreshBoxRect = () => {
       boxRect = root.getBoundingClientRect();
+    };
+    const updateEyeFocus = (e: PointerEvent, active: boolean) => {
+      if (still || e.pointerType === "touch" || !scene || !inView || !gates.developing) return;
+      if ((e.target as HTMLElement | null)?.closest("button,a,[role='note']")) {
+        scene.focus(lastEx, lastEy, false);
+        return;
+      }
+      if (!boxRect || boxRect.width < 2 || boxRect.height < 2) refreshBoxRect();
+      const rect = boxRect!;
+      if (rect.width < 2 || rect.height < 2) return;
+      lastEx = clamp01((e.clientX - rect.left) / rect.width);
+      // WebGL v_uv.y = 0 at bottom, 1 at top
+      lastEy = clamp01(1 - (e.clientY - rect.top) / rect.height);
+      scene.focus(lastEx, lastEy, active);
     };
     const onPointerEnter = (e: PointerEvent) => {
       refreshBoxRect();
       lastPx = e.clientX;
       lastPy = e.clientY;
       lastPt = performance.now();
+      updateEyeFocus(e, true);
     };
     const onPointerMove = (e: PointerEvent) => {
       if (still || !scene || !inView || !gates.developing) return;
+      updateEyeFocus(e, true);
       if (!boxRect || boxRect.width < 2 || boxRect.height < 2) refreshBoxRect();
       const rect = boxRect!;
       if (rect.width < 2 || rect.height < 2) return;
@@ -368,9 +458,12 @@ export function Dappled({ tone = "paper", className = "", children }: DappledPro
       const nx = (e.clientX - rect.left) / rect.width - 0.5;
       const ny = (e.clientY - rect.top) / rect.height - 0.5;
       const sec = Math.max(0.024, dt / 1000);
-      const vx = (dx / rect.width) / sec * 0.65;
-      const vy = (dy / rect.height) / sec * 0.65;
+      const vx = ((dx / rect.width) / sec) * 0.65;
+      const vy = ((dy / rect.height) / sec) * 0.65;
       if (Math.hypot(vx, vy) > 0.03) scene.gust(nx, ny, vx, vy);
+    };
+    const onPointerLeave = () => {
+      scene?.focus(lastEx, lastEy, false);
     };
     const onPointerDown = (e: PointerEvent) => {
       if (still || !scene || !inView || !gates.developing) return;
@@ -385,11 +478,55 @@ export function Dappled({ tone = "paper", className = "", children }: DappledPro
       lastPt = performance.now();
       scene.gust(nx, ny, 0, 0, 0.72);
     };
+    const onDblClick = (e: MouseEvent) => {
+      if (still || disposed || !inView || !sharedCanopy || replaying) return;
+      if (gates.phase !== "developed") return;
+      if ((e.target as HTMLElement | null)?.closest("button,a,[role='note']")) return;
+      const r = root.getBoundingClientRect();
+      if (r.width < 2 || r.height < 2) return;
+      replaying = true;
+      const rw = Math.round(r.width);
+      const rh = Math.round(r.height);
+      lastSketchW = rw;
+      lastSketchH = rh;
+      sketchAtMs = clock();
+      visitSeedRef.current = freshSeed();
+      const myBuild = ++sketchBuildId;
+      void buildDappledSketchAsync(
+        {
+          canopy: sharedCanopy,
+          tone,
+          atMs: sketchAtMs,
+          width: rw,
+          height: rh,
+          seed: visitSeedRef.current,
+        },
+        () => disposed || myBuild !== sketchBuildId,
+      ).then((built) => {
+        replaying = false;
+        if (!built || disposed || myBuild !== sketchBuildId) return;
+        window.clearTimeout(gates.unmountTimer);
+        gates.sketchReady = false;
+        gates.sketchDone = false;
+        gates.developing = false;
+        gates.phase = "sketch";
+        scene?.resetPose();
+        paintFallback();
+        setSketchInstant(false);
+        setSketchRun((n) => n + 1);
+        setSketchData(built);
+        setPhase("sketch");
+        sync();
+      });
+    };
 
     if (!still) {
       root.addEventListener("pointerenter", onPointerEnter, { passive: true });
       root.addEventListener("pointermove", onPointerMove, { passive: true });
+      root.addEventListener("pointerleave", onPointerLeave, { passive: true });
+      root.addEventListener("pointercancel", onPointerLeave, { passive: true });
       root.addEventListener("pointerdown", onPointerDown, { passive: true });
+      root.addEventListener("dblclick", onDblClick, { passive: true });
     }
 
     const resized = new ResizeObserver(([e]) => {
@@ -427,7 +564,10 @@ export function Dappled({ tone = "paper", className = "", children }: DappledPro
       if (!still) {
         root.removeEventListener("pointerenter", onPointerEnter);
         root.removeEventListener("pointermove", onPointerMove);
+        root.removeEventListener("pointerleave", onPointerLeave);
+        root.removeEventListener("pointercancel", onPointerLeave);
         root.removeEventListener("pointerdown", onPointerDown);
+        root.removeEventListener("dblclick", onDblClick);
       }
       canvas.removeEventListener("webglcontextrestored", onRestored);
       canvas.removeEventListener("webglcontextlost", onLost);
@@ -438,7 +578,7 @@ export function Dappled({ tone = "paper", className = "", children }: DappledPro
       }
       scene = null;
     };
-  }, [tone, visitSeed, tryDevelop]);
+  }, [tone, tryDevelop]);
 
   const showCanvas = phase === "developing" || phase === "developed";
   const showSketch = sketchData !== null && (phase === "sketch" || phase === "developing");
@@ -464,7 +604,12 @@ export function Dappled({ tone = "paper", className = "", children }: DappledPro
         className="absolute inset-0 block h-full w-full"
         style={{
           opacity: showCanvas ? 1 : 0,
-          transition: phase === "developing" ? `opacity ${DEVELOP_MS}ms cubic-bezier(0.22, 0, 0.16, 1)` : "none",
+          transition:
+            phase === "developing"
+              ? `opacity ${DEVELOP_MS}ms cubic-bezier(0.22, 0, 0.16, 1)`
+              : phase === "sketch"
+                ? "opacity 260ms ease-out"
+                : "none",
         }}
       />
       {showSketch && (
@@ -478,7 +623,7 @@ export function Dappled({ tone = "paper", className = "", children }: DappledPro
           }}
         >
           <DappledSketch
-            key={`${sketchData.width}x${sketchData.height}`}
+            key={`${sketchRun}-${sketchData.width}x${sketchData.height}`}
             sketch={sketchData}
             drawn={sketchInstant}
             active={sketchActive}

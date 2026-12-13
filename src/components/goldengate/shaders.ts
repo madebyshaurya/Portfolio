@@ -87,6 +87,7 @@ uniform vec2 uSize;
 uniform float uCamH;
 uniform vec3 uSunDir, uMoonDir, uSunE, uMoonE, uMsSun, uMsMoon, uGlow;
 uniform vec3 uTwi;   // the multiple-scattering residual at the zenith (see sky.ts)
+uniform vec4 uWeather; // cloudCover, rain, snow, storm
 out vec4 oColor;
 
 float twilightShape(vec3 v, vec3 s) {
@@ -150,6 +151,21 @@ void main() {
   float toward = 0.5 + 0.5 * cos(b - 1.75);
   vec3 tint = mix(vec3(1.06, 0.72, 0.54), vec3(0.20, 0.44, 1.56), smoothstep(0.012, 0.18, e));
   c += uGlow.g * tint * (0.28 + 0.72 * toward * toward) * (0.42 + 0.58 * exp(-e / 0.10));
+  // overcast Pacific stratus veiling: keeps aerial perspective and horizon haze
+  // seamlessly locked to the cloud deck across overcast, rain, storm, and snow
+  float ov = smoothstep(0.42, 0.96, uWeather.x);
+  if (ov > 0.001) {
+    float lum = dot(c, vec3(0.2126, 0.7152, 0.0722));
+    float dayF = smoothstep(-0.08, 0.08, uSunDir.z);
+    float wet = clamp(uWeather.y + uWeather.w * 0.7, 0.0, 1.0);
+    vec3 dayOver = mix(vec3(0.90, 0.94, 1.02), vec3(0.68, 0.78, 0.94), wet);
+    dayOver = mix(dayOver, vec3(0.84, 0.90, 0.98), uWeather.z * 0.75);
+    float elevGrad = mix(1.06, 0.68, smoothstep(0.02, 0.42, e));
+    float stormDrop = 1.0 - 0.34 * uWeather.y - 0.30 * uWeather.w - 0.12 * uWeather.z;
+    vec3 nightOver = mix(vec3(1.12, 0.84, 0.68), vec3(0.56, 0.68, 0.98), smoothstep(0.02, 0.26, e)) * (0.82 + 0.35 * toward);
+    vec3 target = lum * mix(nightOver, dayOver * elevGrad * max(0.32, stormDrop), dayF);
+    c = mix(c, target, ov * mix(0.62, 0.84, dayF));
+  }
   oColor = vec4(c, 1.0);
 }`;
 
@@ -286,6 +302,8 @@ uniform vec4 uShip;               // a ship: centre (x, y), heading (x, y)
 uniform float uShipOn;
 uniform vec4 uSail[3];            // sailboats: (x, y, heading rad, mast height m)
 uniform int uSails;
+uniform vec4 uWeather;            // cloudCover, rain, snow, storm
+uniform vec4 uWindMeta;           // windNorm, windScreenX, lightning, 0
 out vec4 oColor;
 
 const vec3 IO = vec3(0.215, 0.039, 0.017); // weathered International Orange painted steel (grounded rust-vermilion, never neon salmon)
@@ -340,7 +358,14 @@ float floodAt(float z, float k) {
 // The paint under warm floods: reflectance climbs steeply through 590 nm, so
 // sodium floodlights read rich warm orange instead of flat red
 const vec3 IOF = vec3(0.45, 0.140, 0.026);
-vec3 paint(vec3 N, float z, float k) { return (IO * dayLight(N) + IOF * uFlood * floodAt(z, k)) / PI; }
+vec3 paint(vec3 N, float z, float k) {
+  float wet = clamp(uWeather.y * 0.85 + uWeather.w * 0.35, 0.0, 1.0);
+  vec3 io = IO * mix(1.0, 0.84, wet);
+  vec3 col = (io * dayLight(N) + IOF * uFlood * floodAt(z, k)) / PI;
+  // subtle wet rain specular sheen catching the cool overcast sky dome
+  col += (uAmbUp * 0.026 + uAmbSide * 0.018) * wet * (0.45 + 0.55 * max(N.z, 0.0)) / PI;
+  return col;
+}
 
 // the tower legs, seen from the side: 97 steel cells at the base stepping in
 // at each Art Deco portal down to 21 cells at the saddle
@@ -518,7 +543,15 @@ vec4 bridge(vec3 o, vec3 d, float px, bool detailed, out float dist) {
       float ends = smoothstep(S_SOUTH - 40.0, S_SOUTH + 40.0, sRd) * smoothstep(S_NORTH + 40.0, S_NORTH - 40.0, sRd);
       float cRd = cover(-HALF + 0.6, HALF - 0.6, nRd, max(fp, 0.8)) * ends;
       if (cRd > 0.002 && rRd > 10.0) {
-        vec3 roadCol = vec3(0.055, 0.058, 0.064) * (dayLight(vec3(0.0, 0.0, 1.0)) + uLampRoad * 0.9) / PI;
+        float wet = clamp(uWeather.y + uWeather.w * 0.4, 0.0, 1.0);
+        vec3 roadBase = vec3(0.055, 0.058, 0.064) * mix(1.0, 0.72, wet);
+        vec3 roadCol = roadBase * (dayLight(vec3(0.0, 0.0, 1.0)) + uLampRoad * (0.9 + 0.65 * wet)) / PI;
+        // wet deck glossy sky & lamp reflection; pale winter frost dust in snow
+        roadCol += (uAmbUp * 0.075 + uLampRoad * 0.36) * wet / PI;
+        if (uWeather.z > 0.01) {
+          vec3 frostCol = vec3(0.22, 0.23, 0.26) * (dayLight(vec3(0.0, 0.0, 1.0)) + uLampRoad * 0.4) / PI;
+          roadCol = mix(roadCol, frostCol, clamp(uWeather.z * 0.44, 0.0, 0.48));
+        }
         acc = mix(acc, vec4(roadCol, 1.0), cRd);
         dist = rRd * length(vec2(1.0, dz));
       }
@@ -712,6 +745,16 @@ vec4 land(float b, float e, bool mirror, vec3 dir, out float dist) {
     sunOcc = mix(1.0, (1.0 - 0.70 * occ) * gapShadow, isHeadland);
   }
   // the sun on the slope; directional sky fill so shadowed east-facing slopes stay cool
+  if (uWeather.y > 0.01) {
+    alb *= mix(1.0, 0.85, clamp(uWeather.y, 0.0, 1.0) * (1.0 - 0.35 * smoothstep(0.05, 0.2, carpet)));
+  }
+  if (uWeather.z > 0.01) {
+    // subtle cool pale winter frost on upward-facing Marin ridges, grass & rooftops
+    float frostN = 0.65 + 0.35 * fbm2(dir.xy * dist / 160.0 + vec2(3.1, -1.7));
+    float frostW = clamp(uWeather.z * 0.58 * smoothstep(0.46, 0.90, N.z) * frostN, 0.0, 0.64);
+    vec3 frostAlb = mix(vec3(0.145, 0.155, 0.175), vec3(0.24, 0.26, 0.29), smoothstep(0.02, 0.2, carpet));
+    alb = mix(alb, frostAlb, frostW);
+  }
   float ndl = max(dot(N, uSunDir), 0.0);
   float westFace = max(0.0, dot(N.xy, vec2(-0.9026, 0.4305)) * 0.5 + 0.5);
   vec3 ambFar = uAmbUp * (0.52 + 0.48 * N.z) + uAmbSide * 0.48 * (1.0 - N.z);
@@ -731,10 +774,11 @@ vec4 land(float b, float e, bool mirror, vec3 dir, out float dist) {
   // so distant shoreline and hills merge seamlessly into luminous Pacific atmosphere
   if (!mirror && dist > 2800.0) {
     float zEst = max(0.0, uCam.w + dir.z * dist + (dist * dist) / 14.64e6);
-    float mistH = exp(-zEst / mix(78.0, 130.0, smoothstep(5000.0, 22000.0, dist)));
-    float mistD = smoothstep(2800.0, 6400.0, dist) * (0.28 + 0.36 * smoothstep(6500.0, 19000.0, dist));
-    float mistDrift = 0.78 + 0.28 * fbm2(vec2(b * 6.5 - uT * 0.004, zEst * 0.012 + 1.9));
-    float mistAmt = clamp(mistH * mistD * mistDrift * (1.0 - 0.62 * uNight.x), 0.0, 0.60);
+    float wxMist = clamp(uFog.x * 0.38 + uWeather.y * 0.16 + uWeather.z * 0.18 + uWeather.w * 0.14, 0.0, 0.52);
+    float mistH = exp(-zEst / mix(78.0, 136.0, smoothstep(5000.0, 22000.0, dist)));
+    float mistD = smoothstep(2800.0, 6400.0, dist) * (0.28 + 0.36 * smoothstep(6500.0, 19000.0, dist) + 0.18 * wxMist);
+    float mistDrift = 0.78 + 0.28 * fbm2(vec2(b * 6.5 - uT * 0.004 * (0.6 + 0.6 * uWindMeta.x), zEst * 0.012 + 1.9));
+    float mistAmt = clamp(mistH * mistD * mistDrift * (1.0 - 0.60 * uNight.x), 0.0, 0.64);
     vec3 mistCol = mix(hSky, skyL(vec3(dir.xy, 0.045)), 0.24);
     L = mix(L, mistCol, mistAmt);
   }
@@ -833,23 +877,106 @@ vec4 sailHit(vec3 o, vec3 d, float px, out float dist) {
   return best;
 }
 
-// ---- subtle high coastal cirrus wisps & contrails --------------------------
-vec3 cirrus(vec3 C, vec3 d) {
-  if (d.z <= 0.008 || uSunDir.z < -0.09) return C;
-  float dayF = smoothstep(-0.08, 0.03, uSunDir.z) * (1.0 - 0.55 * uFog.x);
-  if (dayF <= 0.001) return C;
-  // high ice clouds at ~9.5 km drifting slowly eastward
-  vec2 p = d.xy * (9500.0 / max(d.z, 0.025)) - vec2(uT * 9.0, uT * 2.5);
-  // stretched wind-sheared cirrus streaks
-  vec2 q = vec2(p.x * 0.88 + p.y * 0.47, -p.x * 0.47 + p.y * 0.88);
-  float n1 = fbm2(q / vec2(26000.0, 5800.0) + vec2(1.7, 3.4));
-  float n2 = fbm2(q / vec2(11000.0, 2900.0) - vec2(4.2, 1.1));
-  float wisp = smoothstep(0.54, 0.84, n1 * 0.68 + n2 * 0.32) * smoothstep(0.012, 0.16, d.z) * smoothstep(0.65, 0.18, d.z);
-  if (wisp <= 0.002) return C;
-  // catches low sunset pink/gold gracefully and crisp soft white at noon
-  vec3 sunTint = uSunE * max(smoothstep(-0.06, 0.12, uSunDir.z), 0.0) * (0.28 + 0.22 * max(dot(d, uSunDir), 0.0));
-  vec3 cloudL = (sunTint + uAmbUp * 0.30 + uAmbSide * 0.12) / PI;
-  return mix(C, cloudL, wisp * 0.29 * dayF);
+// ---- California marine stratus, coastal cumulus, cirrus & distant sheet lightning ----
+vec3 clouds(vec3 C, vec3 d, bool isRefl) {
+  if (d.z <= 0.003) return C;
+  float cc = uWeather.x;
+  float rain = uWeather.y;
+  float snow = uWeather.z;
+  float storm = uWeather.w;
+
+  // 1. High whisper-thin coastal cirrus (always present on clear & partly-cloudy days)
+  float cirrusVis = (1.0 - smoothstep(0.52, 0.88, cc)) * smoothstep(-0.08, 0.03, uSunDir.z) * (1.0 - 0.55 * uFog.x);
+  if (cirrusVis > 0.002 && d.z > 0.008) {
+    vec2 p = d.xy * (9500.0 / max(d.z, 0.025)) - uWind * (uT * 1.6);
+    vec2 q = vec2(p.x * 0.88 + p.y * 0.47, -p.x * 0.47 + p.y * 0.88);
+    float n1 = fbm2(q / vec2(26000.0, 5800.0) + vec2(1.7, 3.4));
+    float n2 = isRefl ? n1 : fbm2(q / vec2(11000.0, 2900.0) - vec2(4.2, 1.1));
+    float wisp = smoothstep(0.54, 0.84, n1 * 0.68 + n2 * 0.32) * smoothstep(0.012, 0.16, d.z) * smoothstep(0.65, 0.18, d.z);
+    if (wisp > 0.002) {
+      vec3 sunTint = uSunE * max(smoothstep(-0.06, 0.12, uSunDir.z), 0.0) * (0.28 + 0.22 * max(dot(d, uSunDir), 0.0));
+      vec3 cloudL = (sunTint + uAmbUp * 0.30 + uAmbSide * 0.12) / PI;
+      C = mix(C, cloudL, wisp * 0.29 * cirrusVis);
+    }
+  }
+
+  // 2. Painterly California marine cumulus / stratocumulus & overcast stratus ceiling
+  float deckOn = smoothstep(0.14, 0.34, cc);
+  if (deckOn <= 0.002) return C;
+
+  // 3D curved dome projection (~2.2 km cloud base) drifting with live SF wind
+  float persp = 2200.0 / (max(d.z, 0.005) + 0.058);
+  vec2 drift = uWind * (uT * 2.4);
+  vec2 cp = d.xy * persp - drift;
+  vec2 wq = cp / 3600.0;
+  if (!isRefl) {
+    vec2 warp = vec2(fbm2(wq * 0.56 + vec2(1.3, 2.7)), fbm2(wq * 0.56 - vec2(3.1, 1.9))) - 0.5;
+    wq += warp * 0.72;
+  }
+  float nBase = fbm2(wq * 1.18 + vec2(2.4, -1.3));
+  float nDet = isRefl ? nBase : fbm2(wq * 2.85 - vec2(4.1, 2.6));
+  float field = nBase * 0.66 + nDet * 0.34;
+
+  // coverage mapping: broken sculptural puffs at 0.35..0.65, full rolling stratus deck at 0.85..1.0
+  // in pure coastal fog, keep upper sky gentler so sunset glow shines above the marine layer
+  float pureFog = smoothstep(0.55, 0.88, uFog.x) * (1.0 - clamp(rain + snow + storm, 0.0, 1.0));
+  float effCC = cc * (1.0 - 0.34 * pureFog);
+  float ov = smoothstep(0.62, 0.96, effCC);
+  float threshLo = mix(0.64, 0.16, clamp((effCC - 0.15) / 0.82, 0.0, 1.0));
+  float threshHi = mix(0.86, 0.60, ov);
+  float den = smoothstep(threshLo, threshHi, field);
+  // keep full ceiling coverage with undulating billow structure in solid overcast / rain / storm / snow
+  float cov = mix(den, 0.72 + 0.28 * den, ov) * deckOn;
+  float hFade = smoothstep(0.004, mix(0.11, 0.05, ov), d.z);
+  cov *= hFade;
+  if (cov <= 0.002) return C;
+
+  // directional solar self-shadowing across cloud tops & bellies
+  float nSun = isRefl ? nBase : fbm2(wq * 1.18 + vec2(2.4, -1.3) + uSunDir.xy * 0.32);
+  float lit = clamp(0.54 + (nBase - nSun) * 3.1 + (nDet - 0.5) * 0.45, 0.0, 1.0);
+  float mu = dot(d, uSunDir);
+  float dayF = smoothstep(-0.07, 0.06, uSunDir.z);
+  float sunsetF = smoothstep(-0.05, 0.03, uSunDir.z) * smoothstep(0.24, 0.05, uSunDir.z);
+  float silver = pow(max(mu, 0.0), 5.0) * (1.0 - 0.65 * ov) * (1.0 - smoothstep(0.35, 0.95, den));
+
+  // physical cloud lighting: luminous warm sunlit crowns, cool coastal slate undersides
+  vec3 sunC = uSunE * (0.24 + 0.72 * lit + 0.75 * silver) * (1.0 - 0.52 * rain - 0.42 * storm);
+  // golden-hour peach/rose underside scatter when the sun is low
+  sunC *= mix(vec3(1.0), vec3(1.18, 0.84, 0.68), sunsetF * (0.5 + 0.5 * lit));
+  vec3 ambBase = uAmbUp * mix(0.20, 0.50, lit) + uAmbSide * mix(0.08, 0.20, lit);
+  vec3 cloudL = (sunC + ambBase + uMoonE * (0.45 + 0.55 * lit)) / PI;
+
+  // cool moody slate cloud bellies under heavy overcast, rain & storm; pale slate-pewter in snow
+  float wetDark = clamp(rain * 0.60 + storm * 0.58, 0.0, 0.90);
+  float bellyShade = mix(1.0, mix(0.42, 0.98, lit), 0.38 + 0.48 * ov + 0.38 * wetDark);
+  vec3 weatherTint = mix(vec3(1.0), vec3(0.76, 0.85, 1.00), wetDark * dayF);
+  weatherTint = mix(weatherTint, vec3(0.86, 0.91, 0.98), snow * dayF * 0.75);
+  cloudL *= bellyShade * weatherTint * (1.0 - 0.36 * wetDark * dayF - 0.14 * snow * dayF);
+
+  // warm urban SF & East Bay underglow on low clouds after sunset
+  float nightF = 1.0 - dayF;
+  if (nightF > 0.01) {
+    float lowBelt = 0.38 + 0.62 * exp(-d.z / 0.14);
+    cloudL += uCityFog * (0.65 + 0.85 * (1.0 - lit)) * lowBelt * (0.65 + 0.65 * ov) * nightF;
+  }
+
+  // soft distant sheet-lightning glow pulsing deep inside far East Bay storm clouds
+  if (storm > 0.05 && uWindMeta.z > 0.001) {
+    float az = atan(d.x, d.y);
+    float zone = exp(-pow((az - 2.08) / 0.34, 2.0)) * exp(-pow((d.z - 0.068) / 0.078, 2.0));
+    float interior = 0.45 + 0.55 * nDet;
+    vec3 flashScale = vec3(0.76, 0.86, 1.0) * (max(dot(uAmbUp, vec3(0.21, 0.72, 0.07)) * 4.2, 0.065));
+    cloudL += flashScale * uWindMeta.z * zone * interior * (0.55 + 0.45 * den);
+  }
+
+  // keep water cloud reflections richly grounded so partly-cloudy Pacific bay stays deep blue
+  if (isRefl) cloudL *= mix(0.62, 0.82, ov);
+
+  // blend gently into horizon haze so cloud deck dissolves seamlessly into the Pacific horizon
+  vec3 hSky = hazeSky(d);
+  float distFade = exp(-persp * 2.2e-5);
+  cloudL = mix(hSky, cloudL, mix(0.45, 1.0, distFade));
+  return mix(C, cloudL, clamp(cov * mix(0.82, 0.94, ov) * (isRefl ? 0.72 : 1.0), 0.0, 0.95));
 }
 
 vec3 contrails(vec3 C, vec3 d, float pxa) {
@@ -870,13 +997,17 @@ vec3 contrails(vec3 C, vec3 d, float pxa) {
 vec3 water(vec3 d, float h, float b, float e) {
   float r = h / max(-d.z, 1e-4);
   vec2 wp = d.xy * r;
-  // rotate into Golden Gate westerly wind/swell frame (~282 deg) with organic ebb-current curl
-  vec2 wr = vec2(wp.x * 0.975 - wp.y * 0.222, wp.x * 0.222 + wp.y * 0.975);
+  // orient waves smoothly between Golden Gate channel ebb and live SF wind direction
+  float wLen = length(uWind);
+  vec2 wUnit = wLen > 0.4 ? normalize(mix(vec2(0.975, -0.222), uWind / wLen, 0.62)) : vec2(0.975, -0.222);
+  vec2 wr = vec2(wp.x * wUnit.x + wp.y * wUnit.y, -wp.x * wUnit.y + wp.y * wUnit.x);
+  float wSpd = 0.52 + 0.64 * uWindMeta.x;
   vec2 flowWarp = vec2(fbm2(wr / 1150.0 + 2.1) - 0.5, fbm2(wr / 1150.0 - 3.4) - 0.5) * vec2(260.0, 210.0);
   // sweeping Golden Gate tidal current slicks and wind-ruffled lanes (organic curves, never straight stripes)
-  float slickField = fbm2((wr + flowWarp) / vec2(620.0, 220.0) + vec2(uT * 0.005, -uT * 0.0018));
-  float calm = smoothstep(0.32, 0.72, slickField);
-  float gust = mix(1.14, 0.62, calm);
+  float slickField = fbm2((wr + flowWarp) / vec2(620.0, 220.0) + vec2(uT * 0.005 * wSpd, -uT * 0.0018 * wSpd));
+  float calm = smoothstep(0.32, 0.72, slickField) * (1.0 - 0.42 * clamp(uWeather.y + uWeather.w * 0.6, 0.0, 1.0));
+  float windChop = 0.62 + 0.62 * uWindMeta.x + 0.26 * uWeather.y + 0.26 * uWeather.w;
+  float gust = mix(1.14, 0.62, calm) * windChop;
 
   // fine foreshortened directional wind micro-ripples (zero blobby foil bumps!)
   float foot = r * r / (h * uCam.z);
@@ -886,10 +1017,10 @@ vec3 water(vec3 d, float h, float b, float e) {
   float fade4 = clamp(2.6 / foot - 0.3, 0.0, 1.0);
   vec2 wA = vec2(wr.x * 0.91 + wr.y * 0.41, -wr.x * 0.41 + wr.y * 0.91);
   vec2 wB = vec2(wr.x * 0.95 - wr.y * 0.31, wr.x * 0.31 + wr.y * 0.95);
-  vec2 q1 = wr / vec2(52.0, 195.0) + vec2(uT * 0.045, uT * 0.006);
-  vec2 q2 = wA / vec2(13.0, 42.0) + vec2(uT * 0.095, -uT * 0.022);
-  vec2 q3 = wB / vec2(4.8, 15.0) + vec2(uT * 0.16, uT * 0.035);
-  vec2 q4 = wr / vec2(1.9, 6.2) - vec2(uT * 0.24, -uT * 0.05);
+  vec2 q1 = wr / vec2(52.0, 195.0) + vec2(uT * 0.045, uT * 0.006) * wSpd;
+  vec2 q2 = wA / vec2(13.0, 42.0) + vec2(uT * 0.095, -uT * 0.022) * wSpd;
+  vec2 q3 = wB / vec2(4.8, 15.0) + vec2(uT * 0.16, uT * 0.035) * wSpd;
+  vec2 q4 = wr / vec2(1.9, 6.2) - vec2(uT * 0.24, -uT * 0.05) * wSpd;
   float eps = 0.28;
   vec2 g1 = vec2(noise2(q1 + vec2(eps, 0)) - noise2(q1 - vec2(eps, 0)), noise2(q1 + vec2(0, eps)) - noise2(q1 - vec2(0, eps)));
   vec2 g2 = vec2(noise2(q2 + vec2(eps, 0)) - noise2(q2 - vec2(eps, 0)), noise2(q2 + vec2(0, eps)) - noise2(q2 - vec2(0, eps)));
@@ -911,10 +1042,10 @@ vec3 water(vec3 d, float h, float b, float e) {
   // wave-averaged Schlick Fresnel: keeps deep rich Pacific blue-teal in the
   // near/mid channel while brightening smoothly toward the horizon sky
   float F = (0.02 + 0.78 * pow(1.0 - cosi, 4.7)) * mix(0.84, 1.02, calm) * mix(0.86, 1.0, smoothstep(0.02, 0.24, -d.z));
-  F = clamp(F, 0.0, 0.94);
+  F = clamp(F * (1.0 + 0.14 * uWeather.y), 0.0, 0.95);
 
-  // mirror of the sky, land and bridge
-  vec3 refl = cirrus(skyL(rd), rd);
+  // mirror of the sky, clouds, land and bridge
+  vec3 refl = clouds(skyL(rd), rd, true);
   vec3 rdLand = normalize(reflect(d, normalize(vec3(slope * vec2(0.30, 0.42), 1.0))));
   rdLand.z = max(rdLand.z, 0.002);
   float rb = atan(rdLand.x, rdLand.y), re = asin(rdLand.z);
@@ -941,6 +1072,8 @@ vec3 water(vec3 d, float h, float b, float e) {
   // luminous painterly coastal teal-cerulean during blue hour (echoing 35mm twilight film)
   float blueHour = smoothstep(0.12, 0.78, uNight.x) * (1.0 - 0.78 * smoothstep(0.90, 1.0, uNight.x));
   vec3 waterAlb = mix(vec3(0.0038, 0.0178, 0.0345), vec3(0.0068, 0.0385, 0.0575), blueHour);
+  waterAlb = mix(waterAlb, vec3(0.0024, 0.0108, 0.0195), clamp(uWeather.y * 0.65 + uWeather.w * 0.35, 0.0, 0.80));
+  waterAlb = mix(waterAlb, vec3(0.0044, 0.0168, 0.0285), uWeather.z * 0.42);
   vec3 body = waterAlb * mix(0.89, 1.05, calm)
             * (uAmbUp * (0.92 + 0.62 * blueHour) + uSunE * max(uSunDir.z, 0.0) * 0.14 + uAmbSide * (0.18 + 0.32 * blueHour)) / PI;
   // subtle coastal teal reflection harmony on the bay during blue hour
@@ -966,6 +1099,14 @@ vec3 water(vec3 d, float h, float b, float e) {
 
   // foam lighting reference (dimmed naturally at night so coastal surf never glows grey)
   vec3 foamCol = 0.58 * (1.0 - 0.78 * uNight.x) * (uAmbUp + uSunE * max(uSunDir.z, 0.0) * 0.85 + uMoonE * max(uMoonDir.z, 0.0)) / PI;
+
+  // subtle scattered Pacific wind whitecaps when winds blow fresh (>18 mph) or in storms
+  if (uWindMeta.x > 0.72 && uNight.x < 0.82 && r < 6200.0) {
+    float wcAmt = smoothstep(0.72, 1.35, uWindMeta.x) * (1.0 - 0.85 * uNight.x);
+    float wcNoise = fbm2(wr / vec2(18.0, 40.0) + vec2(uT * 0.14 * wSpd, -uT * 0.03 * wSpd));
+    float wcMask = smoothstep(0.74, 0.90, wcNoise) * smoothstep(200.0, 850.0, r) * (1.0 - smoothstep(2600.0, 6000.0, r));
+    W = mix(W, foamCol * 0.74, clamp(wcMask * wcAmt * 0.44, 0.0, 0.42));
+  }
 
   // crisp white breaking surf ONLY hugging near Marin rocky coves, south pier & Fort Point
   if (r < 3600.0 && uNight.x < 0.85) {
@@ -1039,31 +1180,35 @@ vec3 water(vec3 d, float h, float b, float e) {
   vec3 Tw = exp(-uExt * min(r, 24000.0) * 0.44);
   vec3 hSky = hazeSky(d);
   W = W * Tw + hSky * (1.0 - Tw);
-  float bayMist = smoothstep(3200.0, 9500.0, r) * (0.18 + 0.18 * smoothstep(8500.0, 20000.0, r)) * (1.0 - 0.65 * uNight.x);
-  W = mix(W, mix(hSky, skyL(vec3(d.xy, 0.045)), 0.24), bayMist);
+  float wxMist = clamp(uFog.x * 0.32 + uWeather.y * 0.14 + uWeather.z * 0.16 + uWeather.w * 0.12, 0.0, 0.48);
+  float bayMist = smoothstep(3200.0, 9500.0, r) * (0.18 + 0.18 * smoothstep(8500.0, 20000.0, r) + 0.14 * wxMist) * (1.0 - 0.64 * uNight.x);
+  W = mix(W, mix(hSky, skyL(vec3(d.xy, 0.045)), 0.24), clamp(bayMist, 0.0, 0.62));
   return W;
 }
 
 float hg(float mu, float g) { return (1.0 - g * g) / (4.0 * PI * pow(1.0 + g * g - 2.0 * g * mu, 1.5)); }
 
-// light scattered toward the camera by Karl's billowy cloud deck at p
+// light scattered toward the camera by Karl's luminous billowy marine layer at p
 vec3 fogLight(vec3 p, vec3 dn, float localTop) {
   float depth = max(localTop - p.z, 0.0);
   vec2 q = p.xy - uWind * uT;
   float sunTop = fogTop(q + uSunDir.xy * 210.0);
-  float ridgeShadow = exp(-max(sunTop - p.z, 0.0) * uFog.w * 1.8);
-  float sunVis = exp(-depth * uFog.w * 0.62 / max(uSunDir.z + 0.14, 0.10)) * ridgeShadow;
-  float ph = 0.24 / PI + 0.18 * hg(dot(dn, uSunDir), 0.52);
-  vec3 L = (uSunE * uSunVis * max(uSunDir.z + 0.08, 0.0) + uMoonE * 0.6) * ph * sunVis;
-  float ambVis = mix(0.22, 1.0, exp(-depth * uFog.w * 0.48));
-  L += (uAmbUp * 0.18 + uAmbSide * 0.065) / PI * ambVis;
+  float ridgeShadow = exp(-max(sunTop - p.z, 0.0) * uFog.w * 1.15);
+  float sunVis = exp(-depth * uFog.w * 0.42 / max(uSunDir.z + 0.18, 0.14)) * ridgeShadow;
+  float ph = 0.26 / PI + 0.18 * hg(dot(dn, uSunDir), 0.52);
+  // high-albedo water droplets multiple-scatter the horizon & dome sky into luminous cream/peach pillows
+  float crest = exp(-depth * uFog.w * 0.32);
+  vec3 skyBounce = mix(hazeSky(dn) * 0.84, (uAmbUp * 0.56 + uAmbSide * 0.30) / PI, 0.34);
+  float dayF = smoothstep(-0.08, 0.04, uSunDir.z);
+  vec3 L = skyBounce * mix(0.68, 1.12, crest) * (0.32 + 0.68 * dayF);
+  L += (uSunE * uSunVis * max(uSunDir.z + 0.10, 0.0) + uMoonE * 0.8) * ph * sunVis;
   vec2 rel = p.xy - uBr.xy;
   float s = dot(rel, uBr.zw), n = dot(rel, vec2(uBr.w, -uBr.z));
   float dl = length(vec2(n, p.z - 82.0));
   float onDeck = smoothstep(1700.0, 1350.0, abs(s + 160.0));
-  L += uLampFog * onDeck / (1.0 + dl * dl / 3000.0);
+  L += uLampFog * onDeck / (1.0 + dl * dl / 3600.0);
   float t1 = length(vec3(s - S_TOWER, n, p.z - 110.0)), t2 = length(vec3(s + S_TOWER, n, p.z - 110.0));
-  L += uFloodFog * (1.0 / (1.0 + t1 * t1 / 12000.0) + 1.0 / (1.0 + t2 * t2 / 12000.0));
+  L += uFloodFog * (1.0 / (1.0 + t1 * t1 / 14000.0) + 1.0 / (1.0 + t2 * t2 / 14000.0));
   L += uCityFog * (0.35 + 0.65 * smoothstep(0.0, 6000.0, p.x)) * (0.5 + 0.5 * smoothstep(localTop, 0.0, p.z));
   return L;
 }
@@ -1109,7 +1254,7 @@ void main() {
   // the sea horizon's dip from the camera's height
   float dip = -sqrt(2.0 * h / 7.32e6);
   float wcov = clamp((dip - e) / pxa + 0.5, 0.0, 1.0);
-  vec3 C = contrails(cirrus(skyL(vec3(d.xy, max(d.z, 0.0))), d), d, pxa);
+  vec3 C = contrails(clouds(skyL(vec3(d.xy, max(d.z, 0.0))), d, false), d, pxa);
   float dBack = 1e5;
   if (wcov > 0.0) {
     dBack = mix(dBack, h / max(-d.z, 1e-4), wcov);
@@ -1203,6 +1348,7 @@ uniform vec2 uSrc;     // the sharp picture's size
 uniform float uR;      // blur circle radius at infinity, px of this target
 uniform float uKMin;   // the least blur anything gets, as a share of uR
 uniform float uCat;    // how hard the barrel clips the aperture at the corners
+uniform vec4 uEye;     // human eye foveal gaze: (uv.x, uv.y, strength 0..1, 0)
 out vec4 oColor;
 // Interleaved Gradient Noise: blue-noise-like rotation removes low-frequency speckle at large bokeh radii
 float ign(vec2 p) { return fract(52.9829189 * fract(dot(p, vec2(0.06711056, 0.00583715)))); }
@@ -1213,13 +1359,23 @@ void main() {
   vec2 off = -c * uCat;
   float rot = ign(gl_FragCoord.xy) * 6.2831853;
   vec4 c0 = textureLod(uScene, uv, 0.0);
+  // human eye accommodation on hover: organic foveal clarity where looking, gently softer periphery
+  float eyeScale = 1.0;
+  if (uEye.z > 0.001) {
+    float aspect = uRes.x / max(uRes.y, 1.0);
+    float d = length((uv - uEye.xy) * vec2(aspect * 0.78, 1.0));
+    float focus = 1.0 - smoothstep(0.05, 0.38, d);
+    focus = focus * focus * (3.0 - 2.0 * focus);
+    eyeScale = mix(1.0, 0.16, uEye.z * focus) * mix(1.0, 1.16, uEye.z * (1.0 - focus));
+  }
   // silky-smooth 36-tap optical Vogel disc gather with soft mip overlap (zero ring stepping)
-  float R = uR * max(c0.a, uKMin);
+  float R = uR * max(c0.a, uKMin) * eyeScale;
   float rS = R * uSrc.x / uRes.x;
   const int N = 36;
-  float lod = max(0.0, 0.5 * log2(3.14159 * rS * rS / float(N)) + 0.35);
-  vec3 sum = c0.rgb * 0.04;
-  float wsum = 0.04;
+  float lod = max(0.0, 0.5 * log2(max(3.14159 * rS * rS / float(N), 1e-4)) + 0.35);
+  float centerW = mix(0.45, 0.04, smoothstep(0.6, 2.8, R));
+  vec3 sum = c0.rgb * centerW;
+  float wsum = centerW;
   float spread = max(1.6, 0.30 * R);
   for (int i = 0; i < N; i++) {
     float rr = sqrt((float(i) + 0.5) / float(N));
@@ -1228,7 +1384,7 @@ void main() {
     float w = 1.0 - smoothstep(0.86, 1.02, length(o - off));
     vec4 t = textureLod(uScene, uv + o * R / uRes, lod);
     // soft optical depth reach prevents harsh halo rings while letting foreground defocus bloom over background
-    float reach = uR * max(t.a, uKMin);
+    float reach = uR * max(t.a, uKMin) * eyeScale;
     w *= smoothstep(rr * R - spread, rr * R + spread * 0.55, reach);
     sum += t.rgb * w;
     wsum += w;
@@ -1298,6 +1454,8 @@ uniform vec3 uSunDir;
 uniform float uGlint;   // how much the low sun's golden windows show (0..1)
 uniform vec3 uSunCol;   // the sun's light where it falls on them (relative irradiance)
 uniform vec3 uWB;       // the camera's white balance, so a clipped glint stays clipped through it
+uniform vec4 uWeather;  // cloudCover, rain, snow, storm
+uniform vec4 uEye;      // human eye foveal gaze: (uv.x, uv.y, strength 0..1, 0)
 out vec2 vQ;
 flat out float vBrush;  // whether the brush can reach this quad at all
 flat out float vKind;
@@ -1356,6 +1514,12 @@ void main() {
     I = aB.rgb * uSunCol * vec3(1.0, 0.82, 0.48) * 1900.0;
   } else if (kind == 3.0) {
     extraR = aC.x;
+    // cloud cover hides stars & planets and softly veils the sun/moon disc
+    if (extraR == 0.0) {
+      on *= (1.0 - smoothstep(0.28, 0.84, uWeather.x)) * (1.0 - 0.75 * uFog.x);
+    } else {
+      on *= mix(1.0, 0.06, smoothstep(0.55, 0.94, uWeather.x));
+    }
   }
   vec3 eye = vec3(0.0, 0.0, h);
   vec3 rel = sky ? P : P - eye;
@@ -1426,6 +1590,17 @@ void main() {
     float sizeVar = 0.74 + 0.46 * fract(aA.x * 0.037 + aA.y * 0.071);
     Rr = 0.56 * uBokehCoc * max(kd, 0.36) * sizeVar;
   }
+  // human eye accommodation pulls hovered bridge & skyline bokeh closer to crisp focus
+  float bokehEyeScale = 1.0;
+  if (uEye.z > 0.001 && kind != 8.0 && !(kind == 3.0 && extraR == 0.0)) {
+    vec2 bUv = scr.xy / uRes;
+    float bAspect = uRes.x / max(uRes.y, 1.0);
+    float bD = length((bUv - uEye.xy) * vec2(bAspect * 0.78, 1.0));
+    float bFocus = 1.0 - smoothstep(0.05, 0.38, bD);
+    bFocus = bFocus * bFocus * (3.0 - 2.0 * bFocus);
+    bokehEyeScale = mix(1.0, 0.42, uEye.z * bFocus) * mix(1.0, 1.08, uEye.z * (1.0 - bFocus));
+    Rr *= bokehEyeScale;
+  }
   float R = max(Rr * uCam.z, 0.90);
   // irradiance here (relative to the Sun's), through the air and the fog
   vec3 E = sky ? I : I / (d * d) / 128000.0 * exp(-uExt * min(d, 40000.0));
@@ -1454,6 +1629,7 @@ void main() {
   float halo = 1.0 - Tf;
   // spread over the disc: radiance = irradiance / the disc's solid angle
   vec3 Lpx = E * uK * uCam.z * uCam.z / (PI * R * R) * on;
+  if (bokehEyeScale < 1.0) Lpx *= pow(bokehEyeScale, 0.76);
   if (kind == 3.0 && extraR == 0.0 && uReflect < 0.5) {
     float am = 1.0 / max(dir.z + 0.15 * pow(max(degrees(asin(clamp(dir.z, -1.0, 1.0))) + 3.885, 0.1), -1.253), 0.02);
     float sc = min(0.6, 0.07 * pow(am, 0.85));
@@ -1661,11 +1837,74 @@ uniform vec3 uWB;      // white balance gains
 uniform float uLift;   // how much the phone's night mode lifts the dark parts of the frame (0..1)
 uniform float uClarity; // and how hard it pushes local contrast there (what stands out from the dark sky: stars, meteors, aircraft)
 uniform vec4 uGrade;   // 35mm film grade weights: (goldenWarmth, blueHourMood, nightDepth, halationBoost)
+uniform float uT;      // animation clock (s) for rain & snow drift
+uniform vec4 uWeather; // cloudCover, rain, snow, storm
+uniform vec4 uWindMeta;// windNorm, windScreenX (-1..1), lightning, 0
+uniform vec3 uPrecipLit; // exposed linear ambient skylight lighting falling rain & snow
 uniform vec3 uPal[${PAL_MAX}];
 uniform int uPalN;
 out vec4 oColor;
 
 float hash12(vec2 p) { vec3 p3 = fract(vec3(p.xyx) * 0.1031); p3 += dot(p3, p3.yzx + 33.33); return fract((p3.x + p3.y) * p3.z); }
+
+// one depth plane of physical wind-slanted photographic rain streaks (no tiled grid)
+float rainPlane(vec2 pr, float sx, float sy, float spd, float w, float density, float seed) {
+  vec2 g = vec2(pr.x * sx, (pr.y + uT * spd) * sy);
+  float col = floor(g.x);
+  g.y += hash12(vec2(col, seed)) * 13.7;
+  vec2 id = floor(g);
+  vec2 f = fract(g);
+  float pick = hash12(id + vec2(seed * 17.3, seed * 9.1));
+  if (pick > density) return 0.0;
+  float cx = 0.16 + 0.68 * hash12(id + vec2(3.7, 11.9));
+  float dx = abs(f.x - cx);
+  // keep every slanted streak at least ~1.15 canvas pixels wide (energy-conserved) so mobile never aliases into dots
+  float minW = 1.15 * sx / max(uOut.y, 1.0);
+  float ew = max(w, minW);
+  float body = exp(-pow(dx / ew, 2.0)) * (w / ew);
+  float len = 0.28 + 0.56 * hash12(id + vec2(7.3, 2.1));
+  float st = (1.0 - len) * hash12(id + vec2(5.1, 14.3));
+  float v = (f.y - st) / len;
+  float taper = smoothstep(0.0, 0.22, v) * (1.0 - smoothstep(0.28, 1.0, v));
+  float lum = 0.42 + 0.58 * hash12(id + vec2(9.9, 4.7));
+  return body * taper * lum;
+}
+
+// one depth plane of optical bokeh snowflakes (3x3 cell gather so foreground bokeh discs never clip)
+float snowPlane(vec2 p, float scale, float spd, float rMin, float rMax, float feather, float density, float sway, float stretch, float seed) {
+  vec2 drift = vec2(-uWindMeta.y * 0.22 * spd, spd) * uT;
+  vec2 q = (p + drift) * scale;
+  vec2 id = floor(q);
+  vec2 f = fract(q);
+  // subtle 1/24s motion blur elongation along wind-drift fall vector for mid/far flakes
+  vec2 fallDir = normalize(vec2(uWindMeta.y * 0.22, -1.0));
+  vec2 perpDir = vec2(-fallDir.y, fallDir.x);
+  float acc = 0.0;
+  for (int j = -1; j <= 1; j++) {
+    for (int i = -1; i <= 1; i++) {
+      vec2 cell = id + vec2(float(i), float(j));
+      float h0 = hash12(cell + vec2(seed * 11.3, seed * 7.1));
+      if (h0 > density) continue;
+      float h1 = hash12(cell + vec2(17.1 + seed, 3.7));
+      float h2 = hash12(cell + vec2(5.9, 29.3 + seed));
+      float h3 = hash12(cell + vec2(41.2 + seed, 13.5));
+      vec2 pos = vec2(float(i) + h1, float(j) + h2);
+      pos.x += sin(uT * (0.65 + 0.85 * h3) + h1 * 6.28318) * sway;
+      pos.y += cos(uT * (0.45 + 0.55 * h2) + h2 * 6.28318) * sway * 0.32;
+      vec2 rel = f - pos;
+      float d = length(vec2(dot(rel, perpDir), dot(rel, fallDir) / stretch));
+      float r = mix(rMin, rMax, h3 * h3);
+      // creamy optical bokeh falloff (feathered edge, never hard polka-dots)
+      float disc = 1.0 - smoothstep(r * (1.0 - feather), r * (1.0 + feather), d);
+      float softCore = exp(-pow(d / max(r * 0.82, 1e-4), 2.0));
+      float shape = mix(softCore, disc * (0.72 + 0.28 * smoothstep(0.30 * r, 0.85 * r, d)), 0.55);
+      float h4 = hash12(cell + vec2(63.1, 9.4 + seed));
+      float br = 0.22 + 0.78 * h4 * h4;
+      acc += shape * br;
+    }
+  }
+  return min(acc, 1.25);
+}
 vec3 aces(vec3 x) { return clamp(x * (2.51 * x + 0.03) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0); }
 // Tone, mostly on luminance, so hues hold (a sunset stays orange-pink
 // instead of sliding to yellow as it brightens, as a per-channel curve
@@ -1758,6 +1997,44 @@ void main() {
     float Y = dot(col, LW);
     col *= 1.0 + uLift * 5.4 * 0.011 / (Y + 0.011);
   }
+  // multi-depth physical precipitation rendered in linear HDR space so streaks & bokeh flakes
+  // catch ambient cool Pacific light by day and warm bridge/city halation after dusk
+  if (uWeather.y > 0.005 || uWeather.z > 0.005) {
+    vec2 p = c * vec2(aspect, 1.0);
+    vec3 localLight = soft(uv, 3.0) * uWB;
+    float nightness = clamp(uGrade.z + 0.55 * uGrade.y, 0.0, 1.0);
+    if (uWeather.y > 0.005) {
+      float rain = clamp(uWeather.y, 0.0, 1.0);
+      float ang = clamp(uWindMeta.y * 0.30, -0.34, 0.34);
+      float caR = cos(ang), saR = sin(ang);
+      vec2 pr = vec2(p.x * caR + p.y * saR, -p.x * saR + p.y * caR);
+      float gustSheet = 0.58 + 0.42 * sin(pr.x * 3.8 + uT * 0.22) * cos(pr.x * 2.1 - pr.y * 1.5);
+      float rNear = rainPlane(pr, 28.0, 2.5, 2.35, 0.048, 0.07 + 0.16 * rain, 1.0);
+      float rMid = rainPlane(pr + vec2(0.37, 0.19), 74.0, 5.5, 1.78, 0.036, 0.12 + 0.34 * rain, 2.0);
+      float rFar = rainPlane(pr - vec2(0.21, 0.43), 146.0, 10.4, 1.20, 0.048, 0.16 + 0.42 * rain, 3.0) * gustSheet;
+      // calm daytime streak brightness so streaks stay delicate & translucent; preserve lush night glints
+      float dayCalm = mix(0.52, 1.05, nightness);
+      float streak = (rNear * 0.095 + rMid * 0.145 + rFar * 0.085) * smoothstep(0.0, 0.72, rain) * dayCalm;
+      vec3 rainLight = uPrecipLit * vec3(0.88, 0.93, 1.02) + localLight * mix(0.65, 1.15, nightness);
+      col += rainLight * streak;
+      // whisper-subtle Pacific rain curtain haze (never washing out wet bridge/hill contrast)
+      float curtain = rain * (0.016 + 0.012 * gustSheet) * (1.0 - 0.60 * uGrade.z);
+      col = mix(col, uPrecipLit * vec3(0.80, 0.87, 0.96) + col * 0.22, curtain);
+    }
+    if (uWeather.z > 0.005) {
+      float snow = clamp(uWeather.z, 0.0, 1.0);
+      // 3 depth planes: dreamy translucent foreground optical bokeh discs, soft wind-drifted mid flakes, delicate far flurries
+      float sNear = snowPlane(p, 3.3, 0.14, 0.082, 0.175, 0.56, 0.16 + 0.22 * snow, 0.16, 1.04, 1.0);
+      float sMid1 = snowPlane(p + vec2(0.41, -0.23), 7.6, 0.105, 0.042, 0.092, 0.62, 0.14 + 0.24 * snow, 0.22, 1.24, 2.0);
+      float sMid2 = snowPlane(p - vec2(0.29, 0.37), 12.2, 0.082, 0.036, 0.076, 0.64, 0.15 + 0.26 * snow, 0.22, 1.20, 3.0);
+      float sFar = snowPlane(p + vec2(0.17, 0.61), 19.5, 0.060, 0.028, 0.062, 0.68, 0.18 + 0.30 * snow, 0.20, 1.12, 4.0);
+      float flake = (sNear * 0.26 + sMid1 * 0.34 + sMid2 * 0.24 + sFar * 0.20) * smoothstep(0.0, 0.62, snow);
+      vec3 snowLight = uPrecipLit * vec3(0.95, 0.98, 1.05) + localLight * mix(0.60, 1.10, nightness);
+      col += snowLight * flake;
+      // whisper of cold winter mist without washing out dusk bokeh or the bridge
+      col = mix(col, uPrecipLit * vec3(0.90, 0.94, 1.02) + col * 0.28, snow * 0.022 * (1.0 - 0.60 * uGrade.z));
+    }
+  }
   // vignetting: gentle vintage 35mm optical corner falloff
   col *= 1.0 - (aspect < 1.0 ? 0.18 : 0.32) * rr * rr;
   col = tone(col);
@@ -1765,7 +2042,8 @@ void main() {
   // 35mm coastal California film colourimetry (Kodak Portra / twilight emulsion):
   // rich clean colour, delicate cool indigo-slate shadow poise, warm rose-gold sunset glow
   float l = dot(s, vec3(0.299, 0.587, 0.114));
-  float sat = 1.03 + 0.05 * uGrade.x + 0.06 * uGrade.y + 0.03 * uGrade.z;
+  float sat = (1.03 + 0.05 * uGrade.x + 0.06 * uGrade.y + 0.03 * uGrade.z)
+            * (1.0 - 0.14 * uWeather.y - 0.10 * uWeather.w - 0.12 * uWeather.z);
   s = mix(vec3(l), s, sat);
   float shW = (1.0 - l) * (1.0 - l);
   float hiW = l * l;

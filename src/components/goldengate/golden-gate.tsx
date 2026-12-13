@@ -21,7 +21,10 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { freshSeed } from "@/components/pencil";
+import { fallbackWeather, fetchLiveWeather, readWeatherOverride, type PlaceWeather } from "@/lib/weather";
+import type { Clock } from "./light";
 import type { Renderer } from "./renderer";
+import { SfBadge } from "./sf-badge";
 import { GoldenGateSketch } from "./sketch";
 
 export type GoldenGateProps = {
@@ -49,15 +52,23 @@ function clipOf(el: HTMLElement): Element {
 export function GoldenGate({ look = "paint", className = "" }: GoldenGateProps) {
   const box = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
+  const rendererRef = useRef<Renderer | null>(null);
 
   const [size, setSize] = useState<Size | null>(null);
   const [phase, setPhase] = useState<Phase>("idle");
   const [sketchActive, setSketchActive] = useState(false);
   const [sketchInstant, setSketchInstant] = useState(false);
   const [lookNow, setLookNow] = useState(look);
-  const [visitSeed] = useState(() => (typeof window === "undefined" ? 1937 : freshSeed()));
+  const [visitSeed, setVisitSeed] = useState(() => (typeof window === "undefined" ? 1937 : freshSeed()));
+  const [sketchKey, setSketchKey] = useState(0);
+  const [sfWeather, setSfWeather] = useState<PlaceWeather>(() => fallbackWeather("sf"));
+  const [badgeClock, setBadgeClock] = useState<{ clock: Clock; origin: number }>(() => ({
+    clock: { at: 0, speed: 1 },
+    origin: 0,
+  }));
+  const [badgeEpoch, setBadgeEpoch] = useState(0);
 
-  // refs coordinating the 70% sketch gate and WebGL first-frame readiness without re-binding observers
+  // refs coordinating the 78% sketch gate and WebGL first-frame readiness without re-binding observers
   const gatesRef = useRef({
     firstFrame: false,
     sketchReady: false,
@@ -89,6 +100,10 @@ export function GoldenGate({ look = "paint", className = "" }: GoldenGateProps) 
     gatesRef.current.sketchDone = true;
   }, []);
 
+  const handleBadgeHover = useCallback((hovering: boolean) => {
+    if (hovering) rendererRef.current?.setPointer(0, 0, false);
+  }, []);
+
   useEffect(() => {
     const el = box.current;
     const canvas = canvasRef.current;
@@ -101,8 +116,26 @@ export function GoldenGate({ look = "paint", className = "" }: GoldenGateProps) 
     let scheduled = false;
     let startedSketch = false;
     let onScreen = false;
+    let weatherRequested = false;
     const reduce = window.matchMedia("(prefers-reduced-motion: reduce)");
     gates.reduced = reduce.matches;
+
+    // resolve ?wx= override immediately, or start with seasonal fallback and damp live SF weather in smoothly
+    const override = readWeatherOverride("sf");
+    let latestWx: { weather: PlaceWeather; fromFallback: boolean } = override
+      ? { weather: override, fromFallback: false }
+      : { weather: fallbackWeather("sf"), fromFallback: true };
+
+    const requestLiveWeather = () => {
+      if (weatherRequested || override || dead) return;
+      weatherRequested = true;
+      void fetchLiveWeather().then((bundle) => {
+        if (dead || !bundle?.sf) return;
+        latestWx = { weather: bundle.sf, fromFallback: !bundle.sf.live };
+        setSfWeather(bundle.sf);
+        r?.setWeather(bundle.sf, !bundle.sf.live, false);
+      });
+    };
 
     const measureBox = () => {
       const rect = el.getBoundingClientRect();
@@ -133,10 +166,14 @@ export function GoldenGate({ look = "paint", className = "" }: GoldenGateProps) 
     const load = async () => {
       if (loading || dead) return;
       loading = true;
+      requestLiveWeather();
       try {
         const [{ readClock }, { createRenderer }] = await Promise.all([import("./light"), import("./renderer")]);
         if (dead) return;
         const clock = readClock();
+        const origin = performance.now();
+        setBadgeClock({ clock, origin });
+        if (override) setSfWeather(override);
         const asked = new URLSearchParams(location.search).get("look");
         const lk = asked === "pixel" || asked === "paint" ? asked : look;
         setLookNow(lk);
@@ -150,10 +187,16 @@ export function GoldenGate({ look = "paint", className = "" }: GoldenGateProps) 
             tryDevelop();
           },
           () => dead,
+          latestWx,
         );
         if (!made) return; // no WebGL2: the finished pencil sketch stays
         if (dead) return made.destroy();
         r = made;
+        rendererRef.current = made;
+        // if live weather resolved while shaders/panorama were compiling, damp cleanly to it now
+        if (!latestWx.fromFallback && !override) {
+          r.setWeather(latestWx.weather, false, false);
+        }
         const now = el.getBoundingClientRect();
         r.resize(now.width, now.height);
         sync();
@@ -165,6 +208,7 @@ export function GoldenGate({ look = "paint", className = "" }: GoldenGateProps) 
     const scheduleLoad = (immediate: boolean) => {
       if (scheduled) return;
       scheduled = true;
+      requestLiveWeather();
       if (immediate) {
         void load();
       } else if ("requestIdleCallback" in window) {
@@ -187,6 +231,7 @@ export function GoldenGate({ look = "paint", className = "" }: GoldenGateProps) 
       measureBox();
       r?.destroy(true);
       r = null;
+      rendererRef.current = null;
     };
     const restored = () => {
       loading = false;
@@ -218,6 +263,7 @@ export function GoldenGate({ look = "paint", className = "" }: GoldenGateProps) 
           scheduleLoad(true);
         } else {
           r?.setPointer(0, 0, false);
+          setBadgeEpoch((n) => n + 1);
         }
         sync();
       },
@@ -239,7 +285,7 @@ export function GoldenGate({ look = "paint", className = "" }: GoldenGateProps) 
     });
     ro.observe(el);
 
-    // subtle overlook micro-interactions (engaged only once developed, zero work while pointer is idle)
+    // subtle overlook gaze shift, human eye-focus accommodation, click event & double-click sketch replay
     const normCoords = (e: MouseEvent | PointerEvent) => {
       const rect = el.getBoundingClientRect();
       if (rect.width < 2 || rect.height < 2) return null;
@@ -249,6 +295,10 @@ export function GoldenGate({ look = "paint", className = "" }: GoldenGateProps) 
     };
     const onPointerMove = (e: PointerEvent) => {
       if (e.pointerType === "touch" || !r || !gates.developed || gates.reduced || !onScreen) return;
+      if ((e.target as Element | null)?.closest?.("[data-sf-badge]")) {
+        r.setPointer(0, 0, false);
+        return;
+      }
       const c = normCoords(e);
       if (c) r.setPointer(c[0], c[1], true);
     };
@@ -256,15 +306,32 @@ export function GoldenGate({ look = "paint", className = "" }: GoldenGateProps) 
       r?.setPointer(0, 0, false);
     };
     const onClick = (e: MouseEvent) => {
-      if (!r || !gates.developed || gates.reduced || !onScreen) return;
+      if (e.detail > 1 || !r || !gates.developed || gates.reduced || !onScreen) return;
       if (e.target !== el && e.target !== canvas) return;
       const c = normCoords(e);
       if (c) r.triggerEvent(c[0], c[1]);
+    };
+    const onDoubleClick = (e: MouseEvent) => {
+      if (!r || !gates.developed || gates.reduced || !onScreen) return;
+      if (e.target !== el && e.target !== canvas) return;
+      window.clearTimeout(gates.unmountTimer);
+      r.setPointer(0, 0, false);
+      gates.sketchReady = false;
+      gates.sketchDone = false;
+      gates.developing = false;
+      gates.developed = false;
+      measureBox();
+      setSketchInstant(false);
+      setVisitSeed(freshSeed());
+      setSketchKey((k) => k + 1);
+      setBadgeEpoch((n) => n + 1);
+      setPhase("sketch");
     };
     el.addEventListener("pointermove", onPointerMove, { passive: true });
     el.addEventListener("pointerleave", onPointerLeave, { passive: true });
     el.addEventListener("pointercancel", onPointerLeave, { passive: true });
     el.addEventListener("click", onClick);
+    el.addEventListener("dblclick", onDoubleClick);
 
     document.addEventListener("visibilitychange", sync);
     reduce.addEventListener("change", sync);
@@ -279,12 +346,14 @@ export function GoldenGate({ look = "paint", className = "" }: GoldenGateProps) 
       el.removeEventListener("pointerleave", onPointerLeave);
       el.removeEventListener("pointercancel", onPointerLeave);
       el.removeEventListener("click", onClick);
+      el.removeEventListener("dblclick", onDoubleClick);
       canvas.removeEventListener("webglcontextlost", lost);
       canvas.removeEventListener("webglcontextrestored", restored);
       document.removeEventListener("visibilitychange", sync);
       reduce.removeEventListener("change", sync);
       r?.destroy();
       r = null;
+      rendererRef.current = null;
     };
   }, [look, tryDevelop]);
 
@@ -292,10 +361,10 @@ export function GoldenGate({ look = "paint", className = "" }: GoldenGateProps) 
   const showSketch = size !== null && (phase === "sketch" || phase === "developing");
 
   return (
-    // data-phase lets things laid over the scene (the colophon's "?") know whether it's paper or photograph underneath
-    <div ref={box} aria-hidden data-phase={phase} className={`cursor-default overflow-hidden bg-white ${className}`}>
+    <div ref={box} data-phase={phase} className={`cursor-default overflow-hidden bg-white ${className}`}>
       {showSketch && (
         <GoldenGateSketch
+          key={sketchKey}
           width={size.w}
           height={size.h}
           seed={visitSeed}
@@ -311,12 +380,24 @@ export function GoldenGate({ look = "paint", className = "" }: GoldenGateProps) 
       )}
       <canvas
         ref={canvasRef}
+        aria-hidden
         className="absolute inset-0 h-full w-full"
         style={{
           opacity: showCanvas ? 1 : 0,
-          transition: `opacity ${DEVELOP_MS}ms cubic-bezier(0.22, 0, 0.16, 1)`,
+          transition: showCanvas
+            ? `opacity ${DEVELOP_MS}ms cubic-bezier(0.22, 0, 0.16, 1)`
+            : "opacity 320ms ease-out",
           imageRendering: lookNow === "pixel" ? "pixelated" : "auto",
         }}
+      />
+      <SfBadge
+        weather={sfWeather}
+        visible={showCanvas}
+        active={sketchActive}
+        clock={badgeClock.clock}
+        clockOrigin={badgeClock.origin}
+        resetEpoch={badgeEpoch}
+        onBadgeHover={handleBadgeHover}
       />
     </div>
   );

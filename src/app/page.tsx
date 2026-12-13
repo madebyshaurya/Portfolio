@@ -1,5 +1,4 @@
 import type { Viewport } from "next";
-import { Colophon } from "@/components/colophon";
 import { Dappled } from "@/components/dappled/dappled";
 import { Elsewhere, Footer } from "@/components/footer";
 import { GoldenGate } from "@/components/goldengate/golden-gate";
@@ -49,7 +48,6 @@ export default function Home() {
           </div>
           {/* hairline edge so a sunlit wall doesn't bleed ambiguously into the white paper */}
           <div aria-hidden className="pointer-events-none absolute inset-0 rounded-2xl shadow-[inset_0_0_0_1px_rgb(24_24_27/0.06)] sm:rounded-[20px]" />
-          <Colophon picture="light" />
         </div>
       </div>
 
@@ -70,9 +68,7 @@ export default function Home() {
         )}
       </main>
 
-      <Footer scene={<GoldenGate look="paint" className="absolute inset-0" />}>
-        <Colophon picture="bridge" />
-      </Footer>
+      <Footer scene={<GoldenGate look="paint" className="absolute inset-0" />} />
     </div>
   );
 }

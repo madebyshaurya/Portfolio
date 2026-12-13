@@ -12,7 +12,7 @@
 
 import { planets, stars, type Vec3 } from "./astro";
 import { birds, contrails, FOCUS, meteors, movingLights, sailboats, SHIP, spawnGull, spawnMeteor, type Ship } from "./life";
-import { conditions, readClock, smooth, type Clock, type Conditions } from "./light";
+import { conditions, readClock, smooth, weatherParamsFrom, type Clock, type Conditions, type WeatherParams } from "./light";
 import { DUSK_PALETTE } from "./palette";
 import { BIRD_FRAG, BLUR_FRAG, BOKEH_FRAG, BOKEH_VERT, COMPOSITE_FRAG, PAL_MAX, SCENE_FRAG, SKY_FRAG, VERT_FULL } from "./shaders";
 import { ATMOS, TWI_RGB, twilightZenith } from "./sky";
@@ -20,6 +20,7 @@ import {
   AXIS, CAM_N, CAM_S, CAM_Z, CENTER, KIND, PANO, VIEW_AZ, bridgeLights, cars, drop, frame, panoramaSteps, traffic,
   type Frame, type Light, type Panorama,
 } from "./world";
+import type { PlaceWeather } from "@/lib/weather";
 
 export type Look = "paint" | "pixel";
 export { readClock };
@@ -60,7 +61,9 @@ export type Renderer = {
   resize: (w: number, h: number) => void;
   setRunning: (on: boolean) => void;
   setStill: (still: boolean) => void;
-  /** gentle overlook gaze shift & focus breath from normalized pointer (-1..1) */
+  /** smoothly damp live SF weather uniforms (~1.2 s) or snap immediately on overrides / reduced motion */
+  setWeather: (weather: PlaceWeather, fromFallback: boolean, instant?: boolean) => void;
+  /** gentle overlook gaze shift & human eye-focus accommodation from normalized pointer (-1..1) */
   setPointer: (nx: number, ny: number, active: boolean) => void;
   /** quiet coastal event on click/tap: shooting star at dusk/night, wheeling gull by day */
   triggerEvent: (nx: number, ny: number) => "meteor" | "gull" | null;
@@ -69,7 +72,14 @@ export type Renderer = {
 };
 
 /** Build the renderer, or null without WebGL2 (the CSS picture stays). `dead` aborts the build. */
-export async function createRenderer(canvas: HTMLCanvasElement, look: Look, clock: Clock, onFirstFrame: () => void, dead: () => boolean): Promise<Renderer | null> {
+export async function createRenderer(
+  canvas: HTMLCanvasElement,
+  look: Look,
+  clock: Clock,
+  onFirstFrame: () => void,
+  dead: () => boolean,
+  initialWeather?: { weather: PlaceWeather; fromFallback: boolean },
+): Promise<Renderer | null> {
   const ctx = canvas.getContext("webgl2", { alpha: false, antialias: false, depth: false, stencil: false, premultipliedAlpha: false, powerPreference: "low-power", preserveDrawingBuffer: false });
   if (!ctx) return null;
   const gl: WebGL2RenderingContext = ctx;
@@ -275,17 +285,32 @@ export async function createRenderer(canvas: HTMLCanvasElement, look: Look, cloc
     const n = smooth(-7, -14, sunAlt);
     return KMIN_DAY + (KMIN_DUSK - KMIN_DAY) * d + (KMIN_NIGHT - KMIN_DUSK) * n;
   };
-  const initAlt = conditions(clock.at).sun.alt;
+  // live SF weather state (smoothly damped over ~1.2 s when live weather resolves)
+  const initWx: WeatherParams = initialWeather
+    ? weatherParamsFrom(initialWeather.weather, initialWeather.fromFallback)
+    : { cloudCover: 0.08, fog: 0, rain: 0, snow: 0, storm: 0, windMph: 11, gustMph: 15, windDeg: 285, visibilityMi: 16, fromFallback: true };
+  const curWx: WeatherParams = { ...initWx };
+  const tgtWx: WeatherParams = { ...initWx };
+  let curWindSin = Math.sin((curWx.windDeg * Math.PI) / 180);
+  let curWindCos = Math.cos((curWx.windDeg * Math.PI) / 180);
+  let tgtWindSin = curWindSin;
+  let tgtWindCos = curWindCos;
+  let wxDirty = false;
+  let lastWxMs = 0;
+  let wxLightTick = 0;
+
+  const initAlt = conditions(clock.at, curWx).sun.alt;
   let cocDeg = cocFor(initAlt);
   let bokehDeg = bokehFor(initAlt);
   let kMin = kMinFor(initAlt);
   const SOFT = look === "pixel" ? 0.25 : 1;
-  // subtle damped overlook gaze shift & focus breath (zero CPU when idle)
+  // subtle damped overlook gaze shift & human eye-focus accommodation (zero CPU when idle)
   const MAX_YAW = (0.35 * Math.PI) / 180;
   const MAX_PITCH = (0.16 * Math.PI) / 180;
   const MAX_COC_BREATH = (0.06 * Math.PI) / 180;
   let ptrActive = false, ptrTx = 0, ptrTy = 0, ptrTc = 0;
   let gazeYaw = 0, gazePitch = 0, gazeCoc = 0;
+  let eyeTx = 0.5, eyeTy = 0.5, eyeX = 0.5, eyeY = 0.5, eyeStrength = 0;
   let lastGazeMs = 0, lastEventMs = -Infinity;
   let fr: Frame = frame(16, 16, cocDeg);
   let W = 16, H = 16; // the canvas
@@ -307,9 +332,50 @@ export async function createRenderer(canvas: HTMLCanvasElement, look: Look, cloc
   const t0 = performance.now();
   let lastSky = -Infinity;
   let lastCtr = -Infinity;
-  let cond: Conditions = conditions(clock.at);
+  let cond: Conditions = conditions(clock.at, curWx);
   let frameNo = 0;
   const simNow = () => clock.at + (performance.now() - t0) * clock.speed;
+  const vAzRad = (VIEW_AZ * Math.PI) / 180;
+  const camRtX = Math.cos(vAzRad), camRtY = -Math.sin(vAzRad);
+
+  const applyEye = () => {
+    gl.useProgram(blur.p);
+    gl.uniform4f(blur.u("uEye"), eyeX, eyeY, eyeStrength, 0);
+    gl.useProgram(bokeh.p);
+    gl.uniform4f(bokeh.u("uEye"), eyeX, eyeY, eyeStrength, 0);
+  };
+
+  /** distant sheet-lightning pulse inside far East Bay storm clouds (soft double-flicker every ~15.5 s) */
+  const stormLightning = (storm: number, animT: number): number => {
+    if (storm <= 0.05) return 0;
+    if (still || clock.speed === 0) return 0.16 * storm;
+    const cycle = 15.5;
+    const ph = ((animT % cycle) + cycle) % cycle;
+    const f1 = Math.exp(-Math.pow((ph - 1.8) / 0.11, 2));
+    const f2 = 0.72 * Math.exp(-Math.pow((ph - 2.08) / 0.16, 2));
+    return Math.min(1, (f1 + f2) * 0.88 * storm);
+  };
+
+  const applyWindAndWeatherDynamic = (animT: number) => {
+    const toRad = ((curWx.windDeg + 180) * Math.PI) / 180;
+    const gustWave = still ? 0.25 : 0.5 + 0.5 * Math.sin(animT * 0.42) * Math.cos(animT * 0.19 + 1.1);
+    const effMph = curWx.windMph + Math.max(0, curWx.gustMph - curWx.windMph) * 0.36 * gustWave;
+    const speedMs = effMph * 0.44704;
+    const wxEnu = Math.sin(toRad) * speedMs;
+    const wyEnu = Math.cos(toRad) * speedMs;
+    const crossMs = wxEnu * camRtX + wyEnu * camRtY;
+    const windNorm = Math.min(2.0, effMph / 20);
+    const windScreenX = Math.max(-1.4, Math.min(1.4, crossMs / 9.5));
+    const lightFlash = stormLightning(curWx.storm, animT);
+
+    gl.useProgram(scene.p);
+    gl.uniform2f(scene.u("uWind"), wxEnu, wyEnu);
+    gl.uniform4f(scene.u("uWindMeta"), windNorm, windScreenX, lightFlash, 0);
+    gl.useProgram(bokeh.p);
+    gl.uniform2f(bokeh.u("uWind"), wxEnu, wyEnu);
+    gl.useProgram(comp.p);
+    gl.uniform4f(comp.u("uWindMeta"), windNorm, windScreenX, lightFlash, 0);
+  };
 
   // ---- uniforms that never change
   const setStatic = () => {
@@ -337,6 +403,7 @@ export async function createRenderer(canvas: HTMLCanvasElement, look: Look, cloc
     gl.uniform1i(comp.u("uPalN"), Math.min(PAL_MAX, DUSK_PALETTE.length));
     gl.uniform1f(comp.u("uPixel"), look === "pixel" ? 1 : 0);
     gl.uniform1f(comp.u("uGrain"), 0.06);
+    applyEye();
   };
   setStatic();
 
@@ -396,8 +463,8 @@ export async function createRenderer(canvas: HTMLCanvasElement, look: Look, cloc
 
   // ---- uniforms that follow the light, and the sky table
   function updateLight(ms: number) {
-    cond = conditions(ms);
-    const { sun, moon, st, k, dark } = cond;
+    cond = conditions(ms, curWx);
+    const { sun, moon, st, k, dark, weather: wx } = cond;
     const coc = cocFor(sun.alt);
     const bkc = bokehFor(sun.alt);
     const km = kMinFor(sun.alt);
@@ -424,6 +491,7 @@ export async function createRenderer(canvas: HTMLCanvasElement, look: Look, cloc
     gl.uniform3fv(sky.u("uMsMoon"), ex(st.msMoon));
     gl.uniform3fv(sky.u("uGlow"), ex(cond.glow));
     gl.uniform3fv(sky.u("uTwi"), ex(TWI_RGB, twilightZenith(sun.alt)));
+    gl.uniform4f(sky.u("uWeather"), wx.cloudCover, wx.rain, wx.snow, wx.storm);
     gl.bindVertexArray(emptyVao);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
 
@@ -451,28 +519,30 @@ export async function createRenderer(canvas: HTMLCanvasElement, look: Look, cloc
     gl.bindBuffer(gl.ARRAY_BUFFER, skyVao.buf);
     gl.bufferSubData(gl.ARRAY_BUFFER, 0, skyData.subarray(0, skyCount * 12));
 
-    const lightsOn = smooth(1.5, -7, sun.alt);
-    const floods = smooth(-0.5, -4, sun.alt);
-    const lamps = smooth(1.5, -2.5, sun.alt);
-    const carsOn = 0.15 + 0.85 * smooth(4, -2, sun.alt);
+    const gloom = Math.max(wx.rain * 0.65, wx.storm * 0.85, cond.fog * 0.60);
+    const lightsOn = Math.max(smooth(1.5, -7, sun.alt), gloom * 0.22);
+    const floods = Math.max(smooth(-0.5, -4, sun.alt), wx.storm * 0.35 + cond.fog * 0.24);
+    const lamps = Math.max(smooth(1.5, -2.5, sun.alt), gloom * 0.45);
+    const carsOn = Math.max(0.15 + 0.85 * smooth(4, -2, sun.alt), 0.15 + 0.72 * gloom);
     const hps: Vec3 = [1, 0.58, 0.26];
     const sk = skylineAt(sun.az);
     const sunVis = smooth(sk - 0.35, sk + 0.35, sun.alt);
     const fog = cond.fog;
     // amount, mean top (m), how far east of the bridge it reaches (m), and its
-    // extinction inside the bank (1/m): ~0.015 is ~200 m visibility; quadratic
-    // onset keeps light evening marine mist wispy instead of blanketing the bay
-    const fOn = smooth(0.28, 0.76, fog);
-    const fogU: [number, number, number, number] = [fog, 20 + 44 * fog, -2200 + 7200 * fog, fog > 0.28 ? 0.015 * fOn * fOn : 0];
-    // the air's extinction near the ground (1/m): Rayleigh, and the haze that
-    // sets how far you can see, 45 to 90 km on a winter day (farther after
-    // rain), less when the marine layer is about. It is what layers the view:
-    // the city at 7 km keeps most of its contrast, the East Bay hills at
-    // 25-30 km are a pale ridge only a little darker than the sky over them
-    const vis = (45 + 45 * dayHash(ms)) * (1 - 0.45 * smooth(0.1, 0.6, fog)) * 1000;
-    const mie = 3.912 / vis - 1.35e-5;
+    // extinction inside the bank (1/m): volumetric Karl marine fog engages only
+    // above 0.44 so rain/storm/snow keep crisp dark bay water & bridge clarity,
+    // while genuine coastal fog wraps right around the roadway (~74 m) and legs
+    // with the upper International Orange towers rising above its sunlit pillows
+    const fOn = smooth(0.44, 0.86, fog);
+    const fogU: [number, number, number, number] = [fog, 22 + 74 * fog, -1600 + 8400 * fog, fog > 0.44 ? 0.0072 * fOn * fOn : 0];
+    // ground extinction keeps both bridge towers (1.8-3.2 km) richly legible in
+    // rain/snow/fog while softening SF (8 km) and East Bay hills into coastal mist
+    const baseVis = (45 + 45 * dayHash(ms)) * (1 - 0.42 * smooth(0.1, 0.65, fog)) * 1000;
+    const wxVis = Math.max(16500, wx.visibilityMi * 1609.344 * 4.6);
+    const vis = wx.fromFallback ? baseVis : Math.min(baseVis, wxVis);
+    const mie = Math.max(2e-6, 3.912 / vis - 1.35e-5);
     const extU: Vec3 = [5.8e-6 + mie, 1.35e-5 + mie, 3.31e-5 + mie];
-    const haze = 2.8e-5 * fog;
+    const haze = 1.4e-5 * fog + 0.9e-5 * wx.rain + 0.9e-5 * wx.snow;
     const extFog: Vec3 = [extU[0] + haze, extU[1] + haze, extU[2] + haze];
 
     gl.useProgram(scene.p);
@@ -484,14 +554,15 @@ export async function createRenderer(canvas: HTMLCanvasElement, look: Look, cloc
     gl.uniform3fv(scene.u("uAmbUp"), ex(st.ambUp));
     gl.uniform3fv(scene.u("uAmbSide"), ex(st.ambSide));
     gl.uniform4f(scene.u("uNight"), lightsOn, floods, lamps, carsOn);
+    gl.uniform4f(scene.u("uWeather"), wx.cloudCover, wx.rain, wx.snow, wx.storm);
     // the floods put 15-30 lux on the towers (their faces read dull red, not
     // neon), ramping up as the night deepens and the phone exposes for it;
     // the roadway lamps ~20 lux on the road
     gl.uniform3fv(scene.u("uFlood"), ex(hps, (0.55e-4 + 1.65e-4 * smooth(-7, -15, sun.alt)) * floods));
     gl.uniform3fv(scene.u("uLampRoad"), ex(hps, 1.6e-4 * lamps));
-    gl.uniform3fv(scene.u("uLampFog"), ex(hps, 5e-7 * lamps));
-    gl.uniform3fv(scene.u("uFloodFog"), ex(hps, 1.4e-6 * floods));
-    // fog over the bay lit from below by the city: ~0.04 cd/m2
+    gl.uniform3fv(scene.u("uLampFog"), ex(hps, (5e-7 + 6e-7 * fog) * lamps));
+    gl.uniform3fv(scene.u("uFloodFog"), ex(hps, (1.4e-6 + 1.4e-6 * fog) * floods));
+    // fog & low stratus over the bay lit from below by the city: ~0.04 cd/m2
     gl.uniform3fv(scene.u("uCityFog"), ex([1, 0.72, 0.5], 3e-7 * dark));
     gl.uniform3fv(scene.u("uExt"), extFog);
     gl.uniform1f(scene.u("uGold"), cond.gold);
@@ -519,21 +590,31 @@ export async function createRenderer(canvas: HTMLCanvasElement, look: Look, cloc
     gl.uniform4fv(bokeh.u("uFog"), fogU);
     // golden windows: the low western sun reflecting off SF and East Bay hillside glass
     const westSun = smooth(205, 225, sun.az) * smooth(315, 295, sun.az);
-    gl.uniform1f(bokeh.u("uGlint"), smooth(0, 0.8, sun.alt) * smooth(14, 1.5, sun.alt) * westSun * (1 - 0.7 * fog));
+    gl.uniform1f(bokeh.u("uGlint"), smooth(0, 0.8, sun.alt) * smooth(14, 1.5, sun.alt) * westSun * (1 - 0.7 * fog) * (1 - 0.85 * wx.cloudCover));
     gl.uniform3fv(bokeh.u("uSunCol"), st.sunE);
     gl.uniform3fv(bokeh.u("uWB"), cond.wb);
+    gl.uniform4f(bokeh.u("uWeather"), wx.cloudCover, wx.rain, wx.snow, wx.storm);
 
     gl.useProgram(comp.p);
     gl.uniform3fv(comp.u("uWB"), cond.wb);
     gl.uniform1f(comp.u("uLift"), smooth(-7, -15, sun.alt));
     gl.uniform1f(comp.u("uClarity"), 6);
-    const goldenWarmth = smooth(11, 1.5, sun.alt) * smooth(-3.5, 0.5, sun.alt);
+    const goldenWarmth = smooth(11, 1.5, sun.alt) * smooth(-3.5, 0.5, sun.alt) * (1 - 0.65 * wx.rain - 0.55 * wx.storm);
     const blueHourMood = smooth(0.5, -4.5, sun.alt) * smooth(-12.5, -6.5, sun.alt);
     const nightDepth = smooth(-6.5, -13.5, sun.alt);
     const halationBoost = 0.72 + 0.65 * goldenWarmth + 0.58 * blueHourMood + 0.68 * nightDepth;
     gl.uniform4f(comp.u("uGrade"), goldenWarmth, blueHourMood, nightDepth, halationBoost);
-    // fog droplets (~10 um) scatter forward into a few degrees round each light
-    gl.uniform1f(comp.u("uFogGlow"), 0.25 * smooth(0.05, 0.7, cond.fog));
+    gl.uniform4f(comp.u("uWeather"), wx.cloudCover, wx.rain, wx.snow, wx.storm);
+    // exposed linear ambient light illuminating falling rain streaks & bokeh snowflakes
+    const nightAir = 0.095 * dark;
+    const pLit: Vec3 = [0, 1, 2].map((i) => {
+      const base = (st.ambUp[i] * 0.58 + st.sunE[i] * Math.max(0, sun.dir[2]) * 0.12 + st.moonE[i] * 2.2) * k * cond.wb[i];
+      const floor = i === 2 ? nightAir * 1.15 : i === 1 ? nightAir * 0.96 : nightAir * 0.88;
+      return Math.min(1.15, Math.max(base, floor));
+    }) as Vec3;
+    gl.uniform3fv(comp.u("uPrecipLit"), pLit);
+    // fog & rain droplets scatter forward into lush soft glowing halos round every light
+    gl.uniform1f(comp.u("uFogGlow"), 0.34 * smooth(0.18, 0.78, cond.fog) + 0.08 * wx.rain + 0.06 * wx.snow);
     // organic 35mm emulsion grain: delicate by day, richer in twilight and night
     gl.uniform1f(comp.u("uGrain"), 0.036 + 0.020 * dark);
   }
@@ -546,7 +627,7 @@ export async function createRenderer(canvas: HTMLCanvasElement, look: Look, cloc
     // birds
     let nb = 0;
     const invW = 1 / W, hw = W * 0.5, hh = H * 0.5, aspectH = H / W;
-    const birdList = birds(t, sun.alt, viewScratch, realMs);
+    const birdList = birds(t, sun.alt, viewScratch, realMs, curWx.rain, curWx.storm);
     for (let bi = 0; bi < birdList.length && nb < BIRDS_MAX; bi++) {
       const b = birdList[bi];
       let behind = false;
@@ -594,7 +675,7 @@ export async function createRenderer(canvas: HTMLCanvasElement, look: Look, cloc
     }
 
     // daytime sailboats on the bay
-    const sbs = sailboats(t, sun.alt);
+    const sbs = sailboats(t, sun.alt, curWx.rain, curWx.storm, curWx.windMph);
     sailN = sbs.length;
     for (let i = 0; i < sailN; i++) {
       const sb = sbs[i];
@@ -611,7 +692,7 @@ export async function createRenderer(canvas: HTMLCanvasElement, look: Look, cloc
     // contrails move slowly; refresh every couple of seconds of sim time
     if (Math.abs(ms - lastCtr) > 2000 || first) {
       lastCtr = ms;
-      const cs = contrails(ms, sun.dir, [1, 1, 1], st.ambUp, fog);
+      const cs = contrails(ms, sun.dir, [1, 1, 1], st.ambUp, fog, curWx.cloudCover);
       for (let i = 0; i < cs.length; i++) {
         const ct = cs[i];
         const o = i * 4;
@@ -684,34 +765,89 @@ export async function createRenderer(canvas: HTMLCanvasElement, look: Look, cloc
     if (destroyed || !sceneTex || !blurTex) return;
     const ms = simNow();
     const nowPerf = performance.now();
-    // the light moves slowly: redo it every 8 s of sky time (every frame when sped up)
-    if (Math.abs(ms - lastSky) > 8000 || first) {
+
+    // smoothly damp live weather uniforms over ~1.2 s when live weather resolves
+    let wxRefreshLight = false;
+    if (wxDirty && !still) {
+      const dt = lastWxMs > 0 ? Math.min(0.12, Math.max(0.008, (nowPerf - lastWxMs) / 1000)) : 1 / FPS;
+      lastWxMs = nowPerf;
+      const a = 1 - Math.exp(-dt / 0.34);
+      const step = (cur: number, tgt: number) => cur + (tgt - cur) * a;
+      curWx.cloudCover = step(curWx.cloudCover, tgtWx.cloudCover);
+      curWx.fog = step(curWx.fog, tgtWx.fog);
+      curWx.rain = step(curWx.rain, tgtWx.rain);
+      curWx.snow = step(curWx.snow, tgtWx.snow);
+      curWx.storm = step(curWx.storm, tgtWx.storm);
+      curWx.windMph = step(curWx.windMph, tgtWx.windMph);
+      curWx.gustMph = step(curWx.gustMph, tgtWx.gustMph);
+      curWx.visibilityMi = step(curWx.visibilityMi, tgtWx.visibilityMi);
+      curWindSin = step(curWindSin, tgtWindSin);
+      curWindCos = step(curWindCos, tgtWindCos);
+      curWx.windDeg = ((Math.atan2(curWindSin, curWindCos) * 180) / Math.PI + 360) % 360;
+      const rem = Math.max(
+        Math.abs(curWx.cloudCover - tgtWx.cloudCover),
+        Math.abs(curWx.fog - tgtWx.fog),
+        Math.abs(curWx.rain - tgtWx.rain),
+        Math.abs(curWx.snow - tgtWx.snow),
+        Math.abs(curWx.storm - tgtWx.storm),
+        Math.abs(curWx.windMph - tgtWx.windMph) * 0.02,
+        Math.abs(curWx.visibilityMi - tgtWx.visibilityMi) * 0.02,
+        Math.hypot(curWindSin - tgtWindSin, curWindCos - tgtWindCos),
+      );
+      if (rem < 0.0025) {
+        Object.assign(curWx, tgtWx);
+        curWindSin = tgtWindSin;
+        curWindCos = tgtWindCos;
+        wxDirty = false;
+        lastWxMs = 0;
+        wxRefreshLight = true;
+      } else if (++wxLightTick % 2 === 0) {
+        wxRefreshLight = true;
+      }
+    } else {
+      lastWxMs = 0;
+    }
+
+    // the light moves slowly: redo it every 8 s of sky time (every frame when sped up, or while weather damps)
+    if (Math.abs(ms - lastSky) > 8000 || first || wxRefreshLight) {
       lastSky = ms;
       updateLight(ms);
     }
-    // silky damped overlook gaze shift & whisper-subtle focus breath (0 work when pointer is idle at rest)
-    if (!still && (ptrActive || Math.abs(gazeYaw) > 1e-6 || Math.abs(gazePitch) > 1e-6 || Math.abs(gazeCoc) > 1e-6)) {
+
+    // silky damped overlook gaze shift & human eye-focus accommodation (0 work when pointer is idle at rest)
+    const eyeActive = eyeStrength > 1e-4 || Math.abs(eyeX - eyeTx) > 1e-4 || Math.abs(eyeY - eyeTy) > 1e-4;
+    if (!still && (ptrActive || eyeActive || Math.abs(gazeYaw) > 1e-6 || Math.abs(gazePitch) > 1e-6 || Math.abs(gazeCoc) > 1e-6)) {
       const dt = lastGazeMs > 0 ? Math.min(0.12, Math.max(0.008, (nowPerf - lastGazeMs) / 1000)) : 1 / FPS;
       lastGazeMs = nowPerf;
-      const a = 1 - Math.exp(-dt * 4.5);
+      const aGaze = 1 - Math.exp(-dt * 4.5);
+      const aPos = 1 - Math.exp(-dt * 9.5);
+      const aStr = 1 - Math.exp(-dt * (ptrActive ? 7.8 : 5.2));
       const ty = ptrActive ? ptrTx : 0;
       const tp = ptrActive ? ptrTy : 0;
       const tc = ptrActive ? ptrTc : 0;
-      gazeYaw += (ty - gazeYaw) * a;
-      gazePitch += (tp - gazePitch) * a;
-      gazeCoc += (tc - gazeCoc) * a;
-      if (!ptrActive && Math.abs(gazeYaw) < 1e-6 && Math.abs(gazePitch) < 1e-6 && Math.abs(gazeCoc) < 1e-6) {
+      gazeYaw += (ty - gazeYaw) * aGaze;
+      gazePitch += (tp - gazePitch) * aGaze;
+      gazeCoc += (tc - gazeCoc) * aGaze;
+      eyeX += (eyeTx - eyeX) * aPos;
+      eyeY += (eyeTy - eyeY) * aPos;
+      eyeStrength += ((ptrActive ? 1 : 0) - eyeStrength) * aStr;
+      if (!ptrActive && eyeStrength < 1e-4 && Math.abs(gazeYaw) < 1e-6 && Math.abs(gazePitch) < 1e-6 && Math.abs(gazeCoc) < 1e-6) {
         gazeYaw = 0;
         gazePitch = 0;
         gazeCoc = 0;
+        eyeStrength = 0;
         lastGazeMs = 0;
       }
       applyCam();
+      applyEye();
     } else {
       lastGazeMs = 0;
     }
     updateLife(ms, still ? -1 : nowPerf);
     const animT = ((ms - clock.at) / 1000 + ((clock.at / 1000) % 3600)) % 7200;
+    // when ?speed=0 holds the astronomical instant, still drive subtle precipitation & gust animation using real time unless reduced-motion
+    const wxAnimT = still ? animT : clock.speed === 0 ? ((nowPerf - t0) / 1000 + ((clock.at / 1000) % 3600)) % 7200 : animT;
+    applyWindAndWeatherDynamic(wxAnimT);
 
     // ---- the sharp picture
     gl.bindFramebuffer(gl.FRAMEBUFFER, sceneFbo);
@@ -777,6 +913,7 @@ export async function createRenderer(canvas: HTMLCanvasElement, look: Look, cloc
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
     gl.viewport(0, 0, W, H);
     gl.useProgram(comp.p);
+    gl.uniform1f(comp.u("uT"), wxAnimT);
     // the grain changes twelve times a second: alive, without boiling
     gl.uniform1f(comp.u("uFrame"), still ? 0 : Math.floor(frameNo++ / 2) % 64);
     gl.bindVertexArray(emptyVao);
@@ -861,11 +998,22 @@ export async function createRenderer(canvas: HTMLCanvasElement, look: Look, cloc
       if (s) {
         halt();
         ptrActive = false;
-        if (gazeYaw !== 0 || gazePitch !== 0 || gazeCoc !== 0) {
+        if (gazeYaw !== 0 || gazePitch !== 0 || gazeCoc !== 0 || eyeStrength !== 0) {
           gazeYaw = 0;
           gazePitch = 0;
           gazeCoc = 0;
-          if (sceneTex) applyCam();
+          eyeStrength = 0;
+          if (sceneTex) {
+            applyCam();
+            applyEye();
+          }
+        }
+        if (wxDirty) {
+          Object.assign(curWx, tgtWx);
+          curWindSin = tgtWindSin;
+          curWindCos = tgtWindCos;
+          wxDirty = false;
+          if (sceneTex) updateLight(simNow());
         }
       }
       // a still frame, re-taken once a minute, so the light keeps up with the day
@@ -876,6 +1024,28 @@ export async function createRenderer(canvas: HTMLCanvasElement, look: Look, cloc
       }
       kick();
     },
+    setWeather(weather: PlaceWeather, fromFallback: boolean, instant = false) {
+      if (destroyed) return;
+      const nextWx = weatherParamsFrom(weather, fromFallback);
+      Object.assign(tgtWx, nextWx);
+      tgtWindSin = Math.sin((nextWx.windDeg * Math.PI) / 180);
+      tgtWindCos = Math.cos((nextWx.windDeg * Math.PI) / 180);
+      curWx.fromFallback = nextWx.fromFallback;
+      if (instant || still) {
+        Object.assign(curWx, nextWx);
+        curWindSin = tgtWindSin;
+        curWindCos = tgtWindCos;
+        wxDirty = false;
+        if (sceneTex) {
+          updateLight(simNow());
+          if (still || !running) render();
+        }
+      } else {
+        wxDirty = true;
+        lastWxMs = 0;
+        wxLightTick = 0;
+      }
+    },
     setPointer(nx: number, ny: number, active: boolean) {
       if (destroyed || still || look === "pixel") {
         ptrActive = false;
@@ -885,6 +1055,15 @@ export async function createRenderer(canvas: HTMLCanvasElement, look: Look, cloc
       if (active) {
         const cx = Math.max(-1, Math.min(1, nx));
         const cy = Math.max(-1, Math.min(1, ny));
+        const u = cx * 0.5 + 0.5;
+        const v = cy * 0.5 + 0.5;
+        // on fresh enter from rest, snap foveal center before strength ramps up so focus blooms right under cursor
+        if (eyeStrength < 0.01) {
+          eyeX = u;
+          eyeY = v;
+        }
+        eyeTx = u;
+        eyeTy = v;
         ptrTx = cx * MAX_YAW;
         ptrTy = cy * MAX_PITCH;
         // whisper-subtle optical focus breath: eases slightly crisper near center, dreamier toward edges

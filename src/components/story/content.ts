@@ -30,6 +30,7 @@ export const storyLinks: Link[] = [
   // his wwdc day post, which names them both
   { text: "tim cook and mkbhd", href: "https://x.com/madebyshaurya/status/1800304469047173300" },
   { text: "buildspace s5", href: "https://buildspace.so" },
+  { text: "20 grant winners", href: "https://buildspace.so/s5/ty-s5" },
   { text: "spendsmart", href: "https://github.com/madebyshaurya/SpendSmart" },
   { text: "trident", href: "https://tridentsecurity.io" },
   { text: "hear about it", href: "mailto:shaurya50211@gmail.com" },

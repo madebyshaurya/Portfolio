@@ -131,7 +131,7 @@
 }
 
 /* Printed, the page is a letter: the story and its signature, nothing else (the
-   two pictures and the "?" stay home). The pencil marks are laid over the
+   two pictures stay home). The pencil marks are laid over the
    screen's line breaks, which paper doesn't share, so links print with a
    plain line instead */
 @media print {

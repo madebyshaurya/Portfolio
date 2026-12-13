@@ -129,12 +129,12 @@ export function Footer({ scene, children }: { scene?: ReactNode; children?: Reac
         className="relative isolate aspect-[4/5] w-full overflow-hidden bg-white sm:aspect-auto sm:h-[clamp(380px,64svh,680px)] print:hidden"
       >
         <p className="sr-only">The Golden Gate Bridge from the Marin Headlands, lit as it is right now.</p>
-        <div aria-hidden data-scene="golden-gate" className="absolute inset-0">
+        <div data-scene="golden-gate" className="absolute inset-0">
           {scene}
         </div>
         {/* hairline edge so bright misty daytime skies never melt ambiguously into the white paper */}
         <div aria-hidden className="pointer-events-none absolute inset-0 z-[1] shadow-[inset_0_1px_0_rgb(24_24_27/0.06)]" />
-        {/* whatever sits on the picture (the "?") */}
+        {/* optional overlay placed on the scene */}
         {children}
       </footer>
     );
@@ -261,10 +261,30 @@ export function Elsewhere({ className, pencil = false }: { className: string; pe
                 rel={away ? "me noopener noreferrer" : undefined}
                 data-pl={pencil ? `elsewhere-${text}` : undefined}
                 data-pl-bare={pencil ? "" : undefined}
-                className={className}
+                className={away ? `${className} group` : className}
               >
                 {text}
-                {away && <span className="sr-only"> (opens in a new tab)</span>}
+                {away && (
+                  <>
+                    <svg
+                      aria-hidden
+                      focusable="false"
+                      data-ext-arrow=""
+                      viewBox="0 0 10 10"
+                      fill="none"
+                      className="pointer-events-none absolute left-full top-[0.3em] ml-[1.5px] size-[9px] translate-x-[-2px] translate-y-[2px] text-zinc-500 opacity-0 transition-[opacity,transform] duration-[180ms] ease-[cubic-bezier(0.22,1,0.36,1)] group-hover:translate-x-0 group-hover:translate-y-0 group-hover:opacity-55 group-focus-visible:translate-x-0 group-focus-visible:translate-y-0 group-focus-visible:opacity-55"
+                    >
+                      <path
+                        d="M2.9 7.1 7.1 2.9M3.6 2.9h3.5v3.5"
+                        stroke="currentColor"
+                        strokeWidth="1.2"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                      />
+                    </svg>
+                    <span className="sr-only"> (opens in a new tab)</span>
+                  </>
+                )}
               </a>
             </li>
           );
