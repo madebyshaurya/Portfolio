@@ -11,7 +11,7 @@
 // panorama of the land is built in slices of a few milliseconds.
 
 import { planets, stars, type Vec3 } from "./astro";
-import { birds, contrails, FOCUS, meteors, movingLights, sailboats, SHIP, type Ship } from "./life";
+import { birds, contrails, FOCUS, meteors, movingLights, sailboats, SHIP, spawnGull, spawnMeteor, type Ship } from "./life";
 import { conditions, readClock, smooth, type Clock, type Conditions } from "./light";
 import { DUSK_PALETTE } from "./palette";
 import { BIRD_FRAG, BLUR_FRAG, BOKEH_FRAG, BOKEH_VERT, COMPOSITE_FRAG, PAL_MAX, SCENE_FRAG, SKY_FRAG, VERT_FULL } from "./shaders";
@@ -60,6 +60,10 @@ export type Renderer = {
   resize: (w: number, h: number) => void;
   setRunning: (on: boolean) => void;
   setStill: (still: boolean) => void;
+  /** gentle overlook gaze shift & focus breath from normalized pointer (-1..1) */
+  setPointer: (nx: number, ny: number, active: boolean) => void;
+  /** quiet coastal event on click/tap: shooting star at dusk/night, wheeling gull by day */
+  triggerEvent: (nx: number, ny: number) => "meteor" | "gull" | null;
   /** free everything; keepContext after a context loss, so the browser can still restore it */
   destroy: (keepContext?: boolean) => void;
 };
@@ -245,22 +249,44 @@ export async function createRenderer(canvas: HTMLCanvasElement, look: Look, cloc
   vaos.push(emptyVao);
 
   // ---- state
-  // Optical focus sits on the Golden Gate Bridge (FOCUS = 2000 m):
-  // - By day: crisp 35mm film optics (COC_DAY = 0.085 deg) keep the bridge,
-  //   water micro-ripples and SF mosaic clear while foreground Marin brush
-  //   softens naturally.
-  // - At dusk / blue hour / night: scene blur opens gently (COC_NIGHT = 0.22)
-  //   keeping the floodlit bridge towers sharp, while distant city lights bloom
-  //   into creamy overlapping film bokeh circles (BOKEH_NIGHT = 0.96 deg).
-  const COC_DAY = 0.085, COC_NIGHT = 0.22;
-  const BOKEH_DAY = 0.14, BOKEH_NIGHT = 0.96;
-  const cocFor = (sunAlt: number) => (look === "pixel" ? 0.35 : COC_DAY + (COC_NIGHT - COC_DAY) * smooth(1.5, -5.5, sunAlt));
-  const bokehFor = (sunAlt: number) => (look === "pixel" ? 0.65 : BOKEH_DAY + (BOKEH_NIGHT - BOKEH_DAY) * smooth(1.8, -5.5, sunAlt));
+  // Dreamy 35mm film optics: velvety soft across every hour so SF's hills,
+  // bay ripples, bridge steel and Marin scrub melt into cohesive photographic
+  // tones and silver grain — opening deeper through sunset into lush twilight
+  // bokeh discs across both the city and the bridge deck necklace.
+  const COC_DAY = 0.44, COC_GOLDEN = 0.52, COC_DUSK = 0.74, COC_NIGHT = 0.78;
+  const BOKEH_DAY = 0.42, BOKEH_DUSK = 1.32, BOKEH_NIGHT = 1.38;
+  const KMIN_DAY = 0.55, KMIN_DUSK = 0.78, KMIN_NIGHT = 0.78;
+  const cocFor = (sunAlt: number) => {
+    if (look === "pixel") return 0.35;
+    const g = smooth(12, 0.5, sunAlt);
+    const d = smooth(0.5, -5.5, sunAlt);
+    const n = smooth(-7, -14, sunAlt);
+    return COC_DAY + (COC_GOLDEN - COC_DAY) * g + (COC_DUSK - COC_GOLDEN) * d + (COC_NIGHT - COC_DUSK) * n;
+  };
+  const bokehFor = (sunAlt: number) => {
+    if (look === "pixel") return 0.65;
+    const d = smooth(4.5, -5.5, sunAlt);
+    const n = smooth(-7, -14, sunAlt);
+    return BOKEH_DAY + (BOKEH_DUSK - BOKEH_DAY) * d + (BOKEH_NIGHT - BOKEH_DUSK) * n;
+  };
+  const kMinFor = (sunAlt: number) => {
+    if (look === "pixel") return 0.14;
+    const d = smooth(10, -5.5, sunAlt);
+    const n = smooth(-7, -14, sunAlt);
+    return KMIN_DAY + (KMIN_DUSK - KMIN_DAY) * d + (KMIN_NIGHT - KMIN_DUSK) * n;
+  };
   const initAlt = conditions(clock.at).sun.alt;
   let cocDeg = cocFor(initAlt);
   let bokehDeg = bokehFor(initAlt);
+  let kMin = kMinFor(initAlt);
   const SOFT = look === "pixel" ? 0.25 : 1;
-  const KMIN = 0.07;
+  // subtle damped overlook gaze shift & focus breath (zero CPU when idle)
+  const MAX_YAW = (0.35 * Math.PI) / 180;
+  const MAX_PITCH = (0.16 * Math.PI) / 180;
+  const MAX_COC_BREATH = (0.06 * Math.PI) / 180;
+  let ptrActive = false, ptrTx = 0, ptrTy = 0, ptrTc = 0;
+  let gazeYaw = 0, gazePitch = 0, gazeCoc = 0;
+  let lastGazeMs = 0, lastEventMs = -Infinity;
   let fr: Frame = frame(16, 16, cocDeg);
   let W = 16, H = 16; // the canvas
   let SW = 8, SH = 8; // the sharp picture
@@ -314,43 +340,53 @@ export async function createRenderer(canvas: HTMLCanvasElement, look: Look, cloc
   };
   setStatic();
 
+  // ---- camera aim & optical CoC helper (reused by resize & damped gaze shift)
+  const applyCam = () => {
+    const fS = fr.f * (SW / W), fB = fr.f * (BW / W);
+    const yaw = fr.yaw + gazeYaw;
+    const pitch = fr.pitch + gazePitch;
+    const coc = Math.max(0.001, fr.coc + gazeCoc);
+    const bkc = Math.max(0.001, (bokehDeg * Math.PI) / 180 + gazeCoc * 0.75);
+    gl.useProgram(scene.p);
+    gl.uniform4f(scene.u("uCam"), yaw, pitch, fS, CAM_Z);
+    gl.useProgram(bokeh.p);
+    gl.uniform4f(bokeh.u("uCam"), yaw, pitch, fB, CAM_Z);
+    gl.uniform1f(bokeh.u("uCoc"), coc);
+    gl.uniform1f(bokeh.u("uBokehCoc"), bkc);
+    gl.useProgram(blur.p);
+    gl.uniform1f(blur.u("uR"), 0.5 * coc * fB * SOFT);
+    gl.uniform1f(blur.u("uKMin"), kMin);
+    const cy = Math.cos(yaw), sy = Math.sin(yaw), cp = Math.cos(pitch), sp = Math.sin(pitch);
+    camFw[0] = sy * cp; camFw[1] = cy * cp; camFw[2] = sp;
+    camRt[0] = cy; camRt[1] = -sy; camRt[2] = 0;
+    camUp[0] = -sy * sp; camUp[1] = -cy * sp; camUp[2] = cp;
+  };
+
   // ---- uniforms that follow the size
   const setSize = () => {
-    const fS = fr.f * (SW / W), fB = fr.f * (BW / W);
     // the Marin scrub shoulder hugs the lower-left corner and drops out of frame
     // across the right so the strait's water stays generous on desktop & phone
     const halfV = Math.atan(H / 2 / fr.f), halfW = Math.atan(W / 2 / fr.f);
     const brushBase = fr.pitch - (W < H ? 0.90 : 0.88) * halfV;
     gl.useProgram(scene.p);
     gl.uniform2f(scene.u("uRes"), SW, SH);
-    gl.uniform4f(scene.u("uCam"), fr.yaw, fr.pitch, fS, CAM_Z);
     gl.uniform4f(scene.u("uBrush"), brushBase, fr.yaw, halfW, 0);
     gl.useProgram(bokeh.p);
     gl.uniform2f(bokeh.u("uRes"), BW, BH);
-    gl.uniform4f(bokeh.u("uCam"), fr.yaw, fr.pitch, fB, CAM_Z);
     gl.uniform4f(bokeh.u("uBrush"), brushBase, fr.yaw, halfW, 0);
-    gl.uniform1f(bokeh.u("uCoc"), fr.coc);
-    gl.uniform1f(bokeh.u("uBokehCoc"), (bokehDeg * Math.PI) / 180);
     gl.uniform1f(bokeh.u("uSoft"), SOFT);
     gl.uniform1f(bokeh.u("uCat"), look === "pixel" ? 0.25 : 0.42);
     gl.useProgram(blur.p);
-    const R = 0.5 * fr.coc * fB * SOFT;
     gl.uniform2f(blur.u("uRes"), BW, BH);
     gl.uniform2f(blur.u("uSrc"), SW, SH);
-    gl.uniform1f(blur.u("uR"), R);
     gl.uniform1f(blur.u("uCat"), look === "pixel" ? 0.25 : 0.42);
-    gl.uniform1f(blur.u("uKMin"), KMIN);
     gl.useProgram(comp.p);
     gl.uniform2f(comp.u("uOut"), W, H);
     const rc = 0.5 * fr.coc * fr.f * SOFT;
     gl.uniform2f(comp.u("uRing"), (3.5 * rc) / W, (3.5 * rc) / H);
     gl.useProgram(bird.p);
     gl.uniform2f(bird.u("uRes"), BW, BH);
-    // update cached camera basis vectors
-    const cy = Math.cos(fr.yaw), sy = Math.sin(fr.yaw), cp = Math.cos(fr.pitch), sp = Math.sin(fr.pitch);
-    camFw[0] = sy * cp; camFw[1] = cy * cp; camFw[2] = sp;
-    camRt[0] = cy; camRt[1] = -sy; camRt[2] = 0;
-    camUp[0] = -sy * sp; camUp[1] = -cy * sp; camUp[2] = cp;
+    applyCam();
     const deg = 180 / Math.PI;
     viewScratch.az = VIEW_AZ;
     viewScratch.halfW = halfW * deg;
@@ -364,9 +400,11 @@ export async function createRenderer(canvas: HTMLCanvasElement, look: Look, cloc
     const { sun, moon, st, k, dark } = cond;
     const coc = cocFor(sun.alt);
     const bkc = bokehFor(sun.alt);
-    if (Math.abs(coc - cocDeg) > 0.002 || Math.abs(bkc - bokehDeg) > 0.004) {
+    const km = kMinFor(sun.alt);
+    if (Math.abs(coc - cocDeg) > 0.002 || Math.abs(bkc - bokehDeg) > 0.004 || Math.abs(km - kMin) > 0.002) {
       cocDeg = coc;
       bokehDeg = bkc;
+      kMin = km;
       fr = { ...fr, coc: (coc * Math.PI) / 180 };
       setSize();
     }
@@ -489,21 +527,26 @@ export async function createRenderer(canvas: HTMLCanvasElement, look: Look, cloc
     gl.uniform3fv(comp.u("uWB"), cond.wb);
     gl.uniform1f(comp.u("uLift"), smooth(-7, -15, sun.alt));
     gl.uniform1f(comp.u("uClarity"), 6);
+    const goldenWarmth = smooth(11, 1.5, sun.alt) * smooth(-3.5, 0.5, sun.alt);
+    const blueHourMood = smooth(0.5, -4.5, sun.alt) * smooth(-12.5, -6.5, sun.alt);
+    const nightDepth = smooth(-6.5, -13.5, sun.alt);
+    const halationBoost = 0.72 + 0.65 * goldenWarmth + 0.58 * blueHourMood + 0.68 * nightDepth;
+    gl.uniform4f(comp.u("uGrade"), goldenWarmth, blueHourMood, nightDepth, halationBoost);
     // fog droplets (~10 um) scatter forward into a few degrees round each light
     gl.uniform1f(comp.u("uFogGlow"), 0.25 * smooth(0.05, 0.7, cond.fog));
-    // grain: fine, and a little heavier in the dark, where the gain is up
-    gl.uniform1f(comp.u("uGrain"), 0.025 + 0.015 * dark);
+    // organic 35mm emulsion grain: delicate by day, richer in twilight and night
+    gl.uniform1f(comp.u("uGrain"), 0.036 + 0.020 * dark);
   }
 
   /** the things that move, every frame (zero heap allocations) */
-  function updateLife(ms: number) {
+  function updateLife(ms: number, realMs: number) {
     const t = ms / 1000;
     const { sun, fog, k, st } = cond;
 
     // birds
     let nb = 0;
     const invW = 1 / W, hw = W * 0.5, hh = H * 0.5, aspectH = H / W;
-    const birdList = birds(t, sun.alt, viewScratch);
+    const birdList = birds(t, sun.alt, viewScratch, realMs);
     for (let bi = 0; bi < birdList.length && nb < BIRDS_MAX; bi++) {
       const b = birdList[bi];
       let behind = false;
@@ -585,7 +628,7 @@ export async function createRenderer(canvas: HTMLCanvasElement, look: Look, cloc
 
     // aircraft, the ship, ferries; meteors
     const { lights, ship } = movingLights(t);
-    const mets = meteors(ms, sun.alt, fog, viewScratch);
+    const mets = meteors(ms, sun.alt, fog, viewScratch, realMs);
     dynCount = 0;
     for (let i = 0; i < lights.length && dynCount < DYN_MAX; i++) {
       const l = lights[i];
@@ -640,12 +683,34 @@ export async function createRenderer(canvas: HTMLCanvasElement, look: Look, cloc
   function render() {
     if (destroyed || !sceneTex || !blurTex) return;
     const ms = simNow();
+    const nowPerf = performance.now();
     // the light moves slowly: redo it every 8 s of sky time (every frame when sped up)
     if (Math.abs(ms - lastSky) > 8000 || first) {
       lastSky = ms;
       updateLight(ms);
     }
-    updateLife(ms);
+    // silky damped overlook gaze shift & whisper-subtle focus breath (0 work when pointer is idle at rest)
+    if (!still && (ptrActive || Math.abs(gazeYaw) > 1e-6 || Math.abs(gazePitch) > 1e-6 || Math.abs(gazeCoc) > 1e-6)) {
+      const dt = lastGazeMs > 0 ? Math.min(0.12, Math.max(0.008, (nowPerf - lastGazeMs) / 1000)) : 1 / FPS;
+      lastGazeMs = nowPerf;
+      const a = 1 - Math.exp(-dt * 4.5);
+      const ty = ptrActive ? ptrTx : 0;
+      const tp = ptrActive ? ptrTy : 0;
+      const tc = ptrActive ? ptrTc : 0;
+      gazeYaw += (ty - gazeYaw) * a;
+      gazePitch += (tp - gazePitch) * a;
+      gazeCoc += (tc - gazeCoc) * a;
+      if (!ptrActive && Math.abs(gazeYaw) < 1e-6 && Math.abs(gazePitch) < 1e-6 && Math.abs(gazeCoc) < 1e-6) {
+        gazeYaw = 0;
+        gazePitch = 0;
+        gazeCoc = 0;
+        lastGazeMs = 0;
+      }
+      applyCam();
+    } else {
+      lastGazeMs = 0;
+    }
+    updateLife(ms, still ? -1 : nowPerf);
     const animT = ((ms - clock.at) / 1000 + ((clock.at / 1000) % 3600)) % 7200;
 
     // ---- the sharp picture
@@ -774,9 +839,9 @@ export async function createRenderer(canvas: HTMLCanvasElement, look: Look, cloc
         BW = W; BH = H;
         SW = W; SH = H;
       } else {
-        // render sharp scene with plenty of fidelity so bridge suspenders, water
-        // micro-ripples and SF's architectural mosaic resolve cleanly before lens DoF
-        const sb = Math.min(1, Math.sqrt(7.2e5 / (W * H)));
+        // 560k-pixel scene/blur target keeps the 36-tap optical bokeh silky and
+        // GPU-light while the full-resolution composite renders crisp 35mm grain
+        const sb = Math.min(1, Math.sqrt(5.6e5 / (W * H)));
         BW = Math.max(16, Math.round(W * sb)); BH = Math.max(16, Math.round(H * sb));
         SW = BW; SH = BH;
       }
@@ -793,7 +858,16 @@ export async function createRenderer(canvas: HTMLCanvasElement, look: Look, cloc
     setStill(s: boolean) {
       if (s === still && (s || timer || !running)) return;
       still = s;
-      if (s) halt();
+      if (s) {
+        halt();
+        ptrActive = false;
+        if (gazeYaw !== 0 || gazePitch !== 0 || gazeCoc !== 0) {
+          gazeYaw = 0;
+          gazePitch = 0;
+          gazeCoc = 0;
+          if (sceneTex) applyCam();
+        }
+      }
       // a still frame, re-taken once a minute, so the light keeps up with the day
       if (s && !stillTimer) stillTimer = window.setInterval(() => running && !destroyed && render(), 60000);
       if (!s && stillTimer) {
@@ -801,6 +875,40 @@ export async function createRenderer(canvas: HTMLCanvasElement, look: Look, cloc
         stillTimer = 0;
       }
       kick();
+    },
+    setPointer(nx: number, ny: number, active: boolean) {
+      if (destroyed || still || look === "pixel") {
+        ptrActive = false;
+        return;
+      }
+      ptrActive = active;
+      if (active) {
+        const cx = Math.max(-1, Math.min(1, nx));
+        const cy = Math.max(-1, Math.min(1, ny));
+        ptrTx = cx * MAX_YAW;
+        ptrTy = cy * MAX_PITCH;
+        // whisper-subtle optical focus breath: eases slightly crisper near center, dreamier toward edges
+        const rad = Math.min(1, Math.hypot(cx, cy));
+        ptrTc = (rad - 0.5) * 2 * MAX_COC_BREATH;
+      } else {
+        ptrTx = 0;
+        ptrTy = 0;
+        ptrTc = 0;
+      }
+    },
+    triggerEvent(nx: number, ny: number): "meteor" | "gull" | null {
+      if (destroyed || still || !running) return null;
+      const now = performance.now();
+      if (now - lastEventMs < 2500) return null;
+      lastEventMs = now;
+      const cx = Math.max(-1, Math.min(1, nx));
+      const cy = Math.max(-1, Math.min(1, ny));
+      if (cond.sun.alt < -2) {
+        spawnMeteor(now, cx, cy, viewScratch);
+        return "meteor";
+      }
+      spawnGull(now, cx, cy, viewScratch);
+      return "gull";
     },
     destroy(keepContext = false) {
       destroyed = true;

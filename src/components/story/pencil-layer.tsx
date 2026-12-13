@@ -71,7 +71,10 @@ type Note = {
 type Ink = {
   key: string;
   kind: "mark" | "link";
+  markKind?: MarkSpec["kind"];
   box: Box;
+  /** tight interactive hover region for arrow-note annotations (arrow + note only, never overlapping nearby lines) */
+  hitBox?: Box;
   /** marks: strokes in drawing order. links: hover stroke */
   strokes: Stroke[];
   steps: StrokeTiming[];
@@ -465,24 +468,34 @@ function measure(
 
     if (!strokes.length) return;
 
-    let box = bboxOfPaths(strokes.flatMap((s) => (s.bed ? [s.bed, s.d] : [s.d])));
+    const strokeBox = bboxOfPaths(strokes.flatMap((s) => (s.bed ? [s.bed, s.d] : [s.d])));
+    let box = strokeBox;
+    let hitBox: Box | undefined;
     if (note) {
       const w = note.layout.width;
       const sz = note.layout.size;
       const rise = w * 0.09 + 4;
+      const noteLeft = note.anchor === "start" ? note.x : note.x - w;
       const nb: Box = {
-        x: note.anchor === "start" ? note.x - 5 : note.x - w - 5,
+        x: noteLeft - 5,
         y: note.y - sz * 1.05 - rise,
         w: w + 12,
         h: sz * 1.55 + rise * 2,
       };
       box = unionBox(box, nb);
+      const hx0 = Math.min(strokeBox.x, noteLeft) - 3;
+      const hx1 = Math.max(strokeBox.x + strokeBox.w, noteLeft + w) + 3;
+      const hy0 = Math.min(strokeBox.y - 2, note.y - sz * 0.72);
+      const hy1 = Math.max(strokeBox.y + strokeBox.h + 2, note.y + sz * 0.28);
+      hitBox = { x: hx0, y: hy0, w: Math.max(1, hx1 - hx0), h: Math.max(1, hy1 - hy0) };
     }
 
     inks.push({
       key,
       kind: "mark",
+      markKind: spec.kind,
       box: padBox(box, 7),
+      hitBox,
       strokes,
       steps,
       rest: [],
@@ -622,6 +635,7 @@ export function PencilLayer({
     inks: [] as Ink[],
     still: false,
     runs: new Map<string, () => void>(),
+    hotMarks: new Set<string>(),
   });
 
   // measure once fonts load, and again whenever layout changes
@@ -730,14 +744,24 @@ export function PencilLayer({
 
     for (const el of root.querySelectorAll<HTMLElement>("[data-pl]")) {
       if (el.closest("[data-pencil-layer]") !== root || !shouldShow(el)) continue;
+      if (el.hasAttribute("data-pl-cover")) {
+        for (const key of coveringMarks(el)) {
+          applyHot(svgOf(key), true, state.still);
+        }
+        continue;
+      }
       const svg = svgOf(el.dataset.pl!);
       const ink = inks.find((k) => k.key === el.dataset.pl);
       const g = svg?.querySelector<SVGGElement>(".pl-hot");
       if (svg && ink && g) {
+        applyHot(svg, true, state.still);
         g.dataset.on = "1";
         g.style.opacity = "1";
         finish(svg, ink);
       }
+    }
+    for (const key of state.hotMarks) {
+      applyHot(svgOf(key), true, state.still);
     }
     return () => io.disconnect();
   }, [inks]);
@@ -747,6 +771,32 @@ export function PencilLayer({
     const runs = live.current.runs;
     return () => runs.forEach((stop) => stop());
   }, []);
+
+  const toggleMarks = (target: EventTarget | null, related: EventTarget | null, on: boolean) => {
+    const root = rootRef.current;
+    const overlay = overlayRef.current;
+    if (!root || !overlay || !(target instanceof Element)) return;
+    const keys = markKeysFromTarget(target, root);
+    if (!keys.length) return;
+    const nextKeys = related instanceof Element ? new Set(markKeysFromTarget(related, root)) : null;
+    const state = live.current;
+    for (const key of keys) {
+      if (!on && nextKeys?.has(key)) continue;
+      if (on) state.hotMarks.add(key);
+      else state.hotMarks.delete(key);
+      applyHot(overlay.querySelector<SVGSVGElement>(`svg[data-pk="${key}"]`), on, state.still);
+    }
+  };
+
+  const clearMarks = () => {
+    const overlay = overlayRef.current;
+    const state = live.current;
+    if (!overlay || !state.hotMarks.size) return;
+    for (const key of state.hotMarks) {
+      applyHot(overlay.querySelector<SVGSVGElement>(`svg[data-pk="${key}"]`), false, state.still);
+    }
+    state.hotMarks.clear();
+  };
 
   const toggle = (
     target: EventTarget | null,
@@ -761,16 +811,25 @@ export function PencilLayer({
     const host = el.closest("a,button") ?? el;
     if (related instanceof Node && host.contains(related)) return;
     const pinned = el.hasAttribute("data-pinned");
-    const on = why === "enter" ? true : why === "leave" ? pinned : pinned || host.matches(":hover");
+    const focused = host.matches(":focus-visible");
+    const hovered = host.matches(":hover");
+    const on =
+      why === "enter"
+        ? true
+        : why === "leave"
+          ? pinned || focused
+          : why === "blur"
+            ? pinned || hovered
+            : pinned || hovered || focused;
 
+    const state = live.current;
     if (el.hasAttribute("data-pl-cover")) {
       for (const key of coveringMarks(el)) {
-        overlay.querySelector(`svg[data-pk="${key}"]`)?.toggleAttribute("data-hot", on);
+        applyHot(overlay.querySelector<SVGSVGElement>(`svg[data-pk="${key}"]`), on, state.still);
       }
       return;
     }
 
-    const state = live.current;
     const key = el.dataset.pl!;
     const svg = overlay.querySelector<SVGSVGElement>(`svg[data-pk="${key}"]`);
     const ink = state.inks.find((k) => k.key === key);
@@ -778,6 +837,7 @@ export function PencilLayer({
     if (!svg || !ink || !g) return;
     if (on === (g.dataset.on === "1")) return;
     g.dataset.on = on ? "1" : "0";
+    applyHot(svg, on, state.still);
     state.runs.get(key)?.();
     if (on) {
       g.style.transition = "none";
@@ -800,8 +860,15 @@ export function PencilLayer({
       ref={rootRef}
       data-pencil-layer=""
       className={`relative ${className}`}
-      onPointerOver={(e) => toggle(e.target, e.relatedTarget, "enter")}
-      onPointerOut={(e) => toggle(e.target, e.relatedTarget, "leave")}
+      onPointerOver={(e) => {
+        toggle(e.target, e.relatedTarget, "enter");
+        if (e.pointerType !== "touch") toggleMarks(e.target, e.relatedTarget, true);
+      }}
+      onPointerOut={(e) => {
+        toggle(e.target, e.relatedTarget, "leave");
+        if (e.pointerType !== "touch") toggleMarks(e.target, e.relatedTarget, false);
+      }}
+      onPointerLeave={clearMarks}
       onFocus={(e) => toggle(e.target, e.relatedTarget, "focus")}
       onBlur={(e) => toggle(e.target, e.relatedTarget, "blur")}
       onClick={(e) => {
@@ -819,9 +886,57 @@ export function PencilLayer({
   );
 }
 
+const HOT_TRANSITION = "filter 200ms ease, transform 240ms cubic-bezier(0.22, 1, 0.36, 1)";
+
+function hotTransform(mk: string | undefined): string {
+  switch (mk) {
+    case "circle":
+      return "scale(1.016)";
+    case "arrow-note":
+      return "translateY(-0.5px) scale(1.016)";
+    case "underline":
+    case "scribble":
+      return "scaleX(1.01) scaleY(1.08)";
+    case "link":
+      return "scaleX(1.008) scaleY(1.07)";
+    default:
+      return "";
+  }
+}
+
+function applyHot(svg: SVGSVGElement | null, on: boolean, still: boolean) {
+  if (!svg) return;
+  svg.toggleAttribute("data-hot", on);
+  svg.style.transform = on && !still ? hotTransform(svg.dataset.mk) : "";
+}
+
+/** resolves non-link mark keys (`m0`, `m1`, ...) under a hovered phrase, slot bridge, or arrow-note hit target */
+function markKeysFromTarget(el: Element, root: HTMLElement): string[] {
+  if (el.closest("[data-pl-cover]")) return [];
+  const hit = el.closest<SVGElement>("[data-mark-hit]");
+  if (hit && hit.closest("[data-pencil-layer]") === root && hit.dataset.markHit) {
+    return [hit.dataset.markHit];
+  }
+  const markEl = el.closest<HTMLElement>("[data-mark]");
+  if (markEl && markEl.closest("[data-pencil-layer]") === root && !markEl.closest("[data-pl-cover]")) {
+    return (markEl.dataset.mark ?? "")
+      .split(" ")
+      .filter(Boolean)
+      .map((i) => `m${i}`);
+  }
+  const slotEl =
+    el.closest<HTMLElement>("[data-slot]") ??
+    el.closest("span")?.querySelector<HTMLElement>(":scope > [data-slot]") ??
+    null;
+  if (slotEl && slotEl.closest("[data-pencil-layer]") === root && slotEl.dataset.slot) {
+    return [`m${slotEl.dataset.slot}`];
+  }
+  return [];
+}
+
 function shouldShow(el: HTMLElement): boolean {
   const host = el.closest("a,button") ?? el;
-  return el.hasAttribute("data-pinned") || host.matches(":hover");
+  return el.hasAttribute("data-pinned") || host.matches(":hover") || host.matches(":focus-visible");
 }
 
 const PAPER_ORIGIN: Pt = { x: 0, y: 0 };
@@ -834,12 +949,15 @@ function Graphite({ ink, id }: { ink: Ink; id: string }) {
   const preset: PencilPreset = ink.kind === "link" ? "link" : "mark";
   const leadStyle = LEAD_PRESETS[preset];
   const rest1xStyle = LEAD_PRESETS.link1x;
+  const mk = ink.kind === "link" ? "link" : (ink.markKind ?? "mark");
+  const origin = mk === "arrow-note" ? (n?.anchor === "end" ? "right center" : "left center") : "center center";
 
   return (
     <svg
       data-pk={ink.key}
+      data-mk={mk}
       className="pl-svg"
-      style={{ left: x, top: y, width: w, height: h }}
+      style={{ left: x, top: y, width: w, height: h, transition: HOT_TRANSITION, transformOrigin: origin }}
       viewBox={`${x} ${y} ${w} ${h}`}
       focusable="false"
     >
@@ -879,6 +997,18 @@ function Graphite({ ink, id }: { ink: Ink; id: string }) {
           </mask>
         ))}
       </defs>
+
+      {ink.hitBox && (
+        <rect
+          data-mark-hit={ink.key}
+          x={ink.hitBox.x}
+          y={ink.hitBox.y}
+          width={ink.hitBox.w}
+          height={ink.hitBox.h}
+          fill="transparent"
+          style={{ pointerEvents: "all", cursor: "default" }}
+        />
+      )}
 
       {n && (
         <HandwritingGlyphs

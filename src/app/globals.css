@@ -38,7 +38,7 @@
   }
   /* selected text shaded in, as if gone over with the side of the same pencil */
   ::selection {
-    background-color: rgb(57 55 53 / 0.15);
+    background-color: rgb(45 43 41 / 0.14);
     color: #18181b;
   }
   :focus-visible {
@@ -50,6 +50,7 @@
   }
   html {
     @apply font-sans;
+    -webkit-tap-highlight-color: transparent;
     /* the other pages sit on stone, so an overscroll past either end shows stone too */
     background-color: var(--color-stone-100);
   }
@@ -79,6 +80,10 @@
   text-decoration-thickness: 1px;
   text-decoration-color: rgb(24 24 27 / 0.25);
   text-underline-offset: 4px;
+  transition: color 200ms ease, opacity 150ms ease;
+}
+.pl-link:active {
+  opacity: 0.7;
 }
 [data-pencil-layer][data-ready] .pl-link {
   text-decoration-color: transparent;

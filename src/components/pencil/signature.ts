@@ -86,18 +86,18 @@ export function signatureStrokes(opts: SignatureOptions = {}): SignatureResult {
   const nextSeed = () => (r() * 0xffffffff) >>> 0;
   const j = (amp: number) => (r() - 0.5) * 2 * amp;
 
-  // x-height unit scaled cleanly to sit inside the 52px signature slot
-  const u = size * (0.4 + j(0.015));
-  const sw = opts.width ?? Math.max(1.75, size * 0.058 + j(0.08));
+  // x-height unit scaled cleanly to sit inside the 56px signature slot
+  const u = size * (0.395 + j(0.02));
+  const sw = opts.width ?? Math.max(1.75, size * 0.058 + j(0.11));
 
   // per-visit hand posture: gentle rightward italic lean + slight rising baseline
-  const slant = Math.tan(((9.5 + j(2.8)) * Math.PI) / 180);
-  const riseRad = ((-2.6 + j(1.1)) * Math.PI) / 180;
+  const slant = Math.tan(((9.5 + j(3.6)) * Math.PI) / 180);
+  const riseRad = ((-2.6 + j(1.4)) * Math.PI) / 180;
   const cosR = Math.cos(riseRad);
   const sinR = Math.sin(riseRad);
   const wavePh = r() * Math.PI * 2;
-  const waveAmp = 0.032 + r() * 0.024;
-  const xStretch = 0.96 + r() * 0.09;
+  const waveAmp = 0.028 + r() * 0.032;
+  const xStretch = 0.94 + r() * 0.13;
 
   // baseline anchor in local SVG coordinates (leaves room above for `h` ascender and below for `y` loop)
   const ox = 8;
@@ -117,42 +117,43 @@ export function signatureStrokes(opts: SignatureOptions = {}): SignatureResult {
     };
   };
 
-  // per-letter character variations so reloads differ subtly while staying unmistakably "shaurya"
-  const sTop = -1.04 + j(0.06);
-  const sMid = -0.5 + j(0.05);
-  const sW = 0.78 + j(0.06);
+  // per-signing letter variations so each visit and re-sign differs noticeably while staying unmistakably "shaurya"
+  const sTop = -1.04 + j(0.09);
+  const sMid = -0.5 + j(0.06);
+  const sW = 0.78 + j(0.09);
 
-  const hTop = -1.92 + j(0.12);
-  const hArch = -0.95 + j(0.06);
-  const hW = 0.72 + j(0.05);
+  const hTop = -1.92 + j(0.18);
+  const hTopLean = j(0.08);
+  const hArch = -0.95 + j(0.08);
+  const hW = 0.72 + j(0.07);
 
   // actively push the two `a` bowls apart in width/roundness so repeated letters never look identical
   const a1Wide = r() < 0.5 ? 1 : -1;
-  const a1W = 0.68 + a1Wide * (0.04 + r() * 0.03);
-  const a1H = -0.9 + j(0.05);
-  const a2W = 0.68 - a1Wide * (0.04 + r() * 0.03);
-  const a2H = -0.88 + j(0.05);
+  const a1W = 0.68 + a1Wide * (0.045 + r() * 0.035);
+  const a1H = -0.9 + j(0.06);
+  const a2W = 0.68 - a1Wide * (0.045 + r() * 0.035);
+  const a2H = -0.88 + j(0.06);
 
-  const uW = 0.64 + j(0.05);
-  const uH = -0.88 + j(0.05);
+  const uW = 0.64 + j(0.07);
+  const uH = -0.88 + j(0.06);
 
-  const rH = -0.9 + j(0.05);
-  const rArm = 0.47 + j(0.05);
+  const rH = -0.9 + j(0.06);
+  const rArm = 0.47 + j(0.07);
 
-  const yCupW = 0.6 + j(0.05);
-  const yDepth = 0.94 + j(0.09);
-  const yLoopW = 0.34 + j(0.05);
-  const tailLen = 0.66 + r() * 0.32;
-  const tailLift = -0.18 - r() * 0.14;
+  const yCupW = 0.6 + j(0.06);
+  const yDepth = 0.94 + j(0.14);
+  const yLoopW = 0.34 + j(0.08);
+  const tailLen = 0.56 + r() * 0.46;
+  const tailLift = -0.12 - r() * 0.2;
 
-  // horizontal anchors for each letter (with gentle per-visit kerning)
+  // horizontal anchors for each letter (with gentle per-signing kerning)
   const xS = 0.05;
-  const xH = xS + sW + 0.24 + j(0.04);
-  const xA1 = xH + hW + 0.34 + j(0.04);
-  const xU = xA1 + a1W + 0.41 + j(0.04);
-  const xR = xU + uW + 0.41 + j(0.04);
-  const xY = xR + rArm + 0.32 + j(0.04);
-  const xA2 = xY + yCupW + 0.38 + j(0.04);
+  const xH = xS + sW + 0.24 + j(0.055);
+  const xA1 = xH + hW + 0.34 + j(0.05);
+  const xU = xA1 + a1W + 0.41 + j(0.05);
+  const xR = xU + uW + 0.41 + j(0.05);
+  const xY = xR + rArm + 0.32 + j(0.055);
+  const xA2 = xY + yCupW + 0.38 + j(0.05);
 
   // -------------------------------------------------------------------------
   // Gesture 1: `s` (expressive open lowercase cursive `s`)
@@ -187,8 +188,8 @@ export function signatureStrokes(opts: SignatureOptions = {}): SignatureResult {
   const haurSegs: CubicSeg[] = [
     // `h`: tall confident ascender downstroke to baseline
     {
-      a: pt(xH + 0.05 + j(0.03), hTop, 0.74),
-      c1: pt(xH + 0.03, hTop * 0.66),
+      a: pt(xH + 0.05 + hTopLean, hTop, 0.74),
+      c1: pt(xH + 0.03 + hTopLean * 0.5, hTop * 0.66),
       c2: pt(xH + 0.01, -0.42),
       b: pt(xH, hBaseY, 0.96),
     },

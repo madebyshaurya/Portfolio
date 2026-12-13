@@ -25,12 +25,15 @@ export const STRIDE = 32; // floats per instance (8 vec4s), leaves and twigs ali
 // instance layout (floats)
 //  0..3  leaf: base.xyz, angle              twig: A.xyz, widthA
 //  4..7  leaf: length, width, pitch, roll   twig: B.xyz, widthB
-//  8..11 leaf: tile, curvature, stiff, 0    twig: 0, 0, 0, 0
+//  8..11 leaf: tile, curvature, stiff, 0    twig: order (0..5), 0, 0, 0
 // 12..15 p0: primary bough pivot.xyz, seed  (seed == 0: rigid)
 // 16..19 p1: secondary branch pivot.xyz, seed
 // 20..23 p2: tertiary branch pivot.xyz, seed
 // 24..27 p3: twig pivot.xyz, seed
 // 28..31 wind torque for p0, p1, p2, p3
+
+/** normalized atlas v coordinate of the blade sinus where the 3D petiole attaches (maple & linden) */
+export const SINUS_V = 66 / 256;
 
 /** four reference depths (metres from the wall) for the four occlusion channels */
 export const DEPTHS: readonly [number, number, number, number] = [0.45, 1.35, 3.0, 6.4];
@@ -341,8 +344,16 @@ export const CANOPY: Record<"paper" | "garden", CanopySpec> = {
   },
 };
 
-/** atlas tiles, 4 x 2: maple (two), linden, three locust fronds */
-export const TILE: Record<Species | "maple2", number> = { maple: 0, maple2: 1, linden: 2, locust: 3 };
+/** atlas tiles, 4 x 2: maple (four organic variants: 0, 1, 6, 7), linden (2), three locust fronds (3, 4, 5) */
+export const TILE: Record<Species | "maple2" | "maple3" | "maple4", number> = {
+  maple: 0,
+  maple2: 1,
+  linden: 2,
+  locust: 3,
+  maple3: 6,
+  maple4: 7,
+};
+export const MAPLE_TILES = [TILE.maple, TILE.maple2, TILE.maple3, TILE.maple4] as const;
 export const ATLAS_COLS = 4;
 export const ATLAS_ROWS = 2;
 
@@ -397,6 +408,12 @@ export type Canopy = {
   leafCount: number;
   twigs: Float32Array;
   twigCount: number;
+  /** per-twig parent global twig index (-1 for trunk base), guaranteeing exact tree connectivity */
+  twigParent: Int32Array;
+  /** per-twig hierarchy order: 0 trunk, 1 primary bough, 2 secondary, 3 tertiary, 4 shoot, 5 petiole */
+  twigOrder: Uint8Array;
+  /** per-leaf parent global twig index (petiole tip segment for maple/linden, shoot node for locust) */
+  leafParentTwig: Int32Array;
   templates: TreeMesh[];
   instances: TreeInstance[];
   depths: readonly [number, number, number, number];
@@ -460,6 +477,9 @@ export function xformPoint(p: V3, base: V3, cosY: number, sinY: number, mirror: 
 function makeCanopyBuilder(spec: CanopySpec) {
   const leaves: number[] = [];
   const twigs: number[] = [];
+  const twigParent: number[] = [];
+  const twigOrder: number[] = [];
+  const leafParentTwig: number[] = [];
   const templates: TreeMesh[] = [];
   let R = rng(spec.seed);
   const r = (a: number, b: number) => a + (b - a) * R();
@@ -467,7 +487,7 @@ function makeCanopyBuilder(spec: CanopySpec) {
   const pivSeed = () => 0.05 + 0.95 * R();
 
   const torque = (dir: V3) => -dir[1] * 0.7 + dir[0] * 0.2 + 0.22 * (R() - 0.5);
-  // leaf thinning draws from its own stream so the growth stream R never shifts
+  // leaf thinning & subtle petiole variation draw from their own stream so the limb stream R never shifts
   let keep = 1;
   let K = rng(1);
 
@@ -516,20 +536,26 @@ function makeCanopyBuilder(spec: CanopySpec) {
     p2: Pivot,
     p3: Pivot,
     tq: [number, number, number, number],
-  ) => {
+    parentIdx: number,
+    order: number,
+  ): number => {
+    const idx = twigs.length / STRIDE;
     expandBox(A, wA * 0.5);
     expandBox(B, wB * 0.5);
     twigs.push(
       A[0], A[1], A[2], wA,
       B[0], B[1], B[2], wB,
-      0, 0, 0, 0,
+      order, 0, 0, 0,
       ...p0, ...p1, ...p2, ...p3,
       ...tq,
     );
+    twigParent.push(parentIdx);
+    twigOrder.push(order);
+    return idx;
   };
 
   const emitLeaf = (
-    base: V3,
+    nodePos: V3,
     dir: V3,
     size: number,
     species: Species,
@@ -538,33 +564,74 @@ function makeCanopyBuilder(spec: CanopySpec) {
     p2: Pivot,
     p3: Pivot,
     tq: [number, number, number, number],
+    nodeTwigIdx: number,
+    zFloor: number,
   ) => {
-    let tile = TILE[species];
-    if (species === "maple" && R() < 0.5) tile = TILE.maple2;
+    let tile: number = TILE[species];
+    if (species === "maple") tile = MAPLE_TILES[Math.floor(R() * MAPLE_TILES.length)];
     if (species === "locust") tile += Math.floor(R() * 3);
     const curve = species === "locust" ? r(0.25, 0.72) * (R() < 0.5 ? -1 : 1) : 0;
     const stiff = species === "locust" ? 0.6 : 0.15;
-    const side = size * (species === "maple" ? 1.22 : species === "linden" ? 1.7 : 1.0);
+    const side = size * (species === "maple" ? 1.16 : species === "linden" ? 1.56 : 1.0);
     const d = norm3(dir);
-    const angle = Math.atan2(d[1], d[0]);
-    const pitch = Math.asin(Math.max(-0.44, Math.min(0.44, d[2])));
-    const roll = r(-0.36, 0.36);
-    if (keep < 1 && K() > keep) return;
-    expandBox(base, side);
+
+    let attachPos: V3 = nodePos;
+    let bladeDir: V3 = d;
+    let parentTwig = nodeTwigIdx;
+
+    // real 3D curved woody petiole (2 tapered capsule segments) connecting the
+    // shoot node directly into the leaf blade's sinus, sharing exact wind pivots
+    if (species !== "locust") {
+      const petLen = size * (species === "maple" ? 0.44 + 0.22 * K() : 0.36 + 0.18 * K());
+      const [pright, pup] = basis(d);
+      const bowSign = K() < 0.5 ? 1 : -1;
+      const bowUp = 0.08 + 0.10 * K();
+      const bowSide = bowSign * (0.04 + 0.07 * K());
+      const midRaw: V3 = [
+        nodePos[0] + d[0] * petLen * 0.52 + (pup[0] * bowUp + pright[0] * bowSide) * petLen,
+        nodePos[1] + d[1] * petLen * 0.52 + (pup[1] * bowUp + pright[1] * bowSide) * petLen,
+        Math.max(zFloor, nodePos[2] + d[2] * petLen * 0.52 + (pup[2] * bowUp + pright[2] * bowSide) * petLen),
+      ];
+      const endRaw: V3 = [
+        nodePos[0] + d[0] * petLen,
+        nodePos[1] + d[1] * petLen,
+        Math.max(zFloor, nodePos[2] + d[2] * petLen),
+      ];
+      const wBase = Math.max(0.0052, Math.min(0.0074, 0.0062 + (size - 0.095) * 0.032));
+      const wMid = wBase * 0.78;
+      const wSinus = wBase * 0.88;
+      const seg0 = emitTwig(nodePos, midRaw, wBase, wMid, p0, p1, p2, p3, tq, nodeTwigIdx, 5);
+      const seg1 = emitTwig(midRaw, endRaw, wMid, wSinus, p0, p1, p2, p3, tq, seg0, 5);
+      parentTwig = seg1;
+      attachPos = endRaw;
+      // natural slight bend where the blade joins the petiole tip
+      const tipTang = norm3([endRaw[0] - midRaw[0], endRaw[1] - midRaw[1], endRaw[2] - midRaw[2]]);
+      bladeDir = norm3([
+        tipTang[0] + (K() - 0.5) * 0.18,
+        tipTang[1] + (K() - 0.5) * 0.18,
+        tipTang[2] * 0.72 + (K() - 0.5) * 0.16,
+      ]);
+    }
+
+    const angle = Math.atan2(bladeDir[1], bladeDir[0]);
+    const pitch = Math.asin(Math.max(-0.48, Math.min(0.48, bladeDir[2] + (K() - 0.5) * 0.18)));
+    const roll = r(-0.44, 0.44);
+    expandBox(attachPos, side);
     leaves.push(
-      base[0], base[1], base[2], angle,
+      attachPos[0], attachPos[1], attachPos[2], angle,
       side, side, pitch, roll,
       tile, curve, stiff, 0,
       ...p0, ...p1, ...p2, ...p3,
       ...tq,
     );
+    leafParentTwig.push(parentTwig);
   };
 
   // Living organic limb curve: combines a sweeping arch (droop in mid-span,
   // phototropic upward turn at tips), a smooth low-frequency S-wave so limbs
   // never look ruler-straight, subtle organic growth wander, and gentle early
   // steering away from the house wall.
-  type LimbChain = { pts: V3[]; dirs: V3[]; diams: number[] };
+  type LimbChain = { pts: V3[]; dirs: V3[]; diams: number[]; twigIds: number[] };
   const growLimb = (
     start: V3,
     dir0: V3,
@@ -580,14 +647,18 @@ function makeCanopyBuilder(spec: CanopySpec) {
     p2: Pivot,
     p3: Pivot,
     tq: [number, number, number, number],
+    parentTwigIdx: number,
+    order: number,
     crotchOut = 0,
     zigAmp = 0,
   ): LimbChain => {
     const pts: V3[] = [start];
     const dirs: V3[] = [];
     const diams: number[] = [dStart];
+    const twigIds: number[] = [parentTwigIdx];
     let pos: V3 = start;
     let dir = norm3(dir0);
+    let prevTwig = parentTwigIdx;
     // smooth sinuous sideways S-curve and vertical arch wave (never straight pipes);
     // primary boughs (zigAmp <= 0.04) stay truer to their planned compass heading
     const sweepLim = zigAmp > 0.04 ? 0.56 : 0.16;
@@ -637,18 +708,19 @@ function makeCanopyBuilder(spec: CanopySpec) {
       // concave taper: thicker collar at the fork, slender outer wood
       const u = (i + 1) / segs;
       const dNext = dEnd + (dStart - dEnd) * Math.pow(1 - u, 1.25);
-      emitTwig(pos, next, diams[i], dNext, p0, p1, p2, p3, tq);
+      prevTwig = emitTwig(pos, next, diams[i], dNext, p0, p1, p2, p3, tq, prevTwig, order);
       pts.push(next);
       dirs.push(segDir);
       diams.push(dNext);
+      twigIds.push(prevTwig);
       pos = next;
     }
-    return { pts, dirs, diams };
+    return { pts, dirs, diams, twigIds };
   };
 
-  // Order 4 (and optional 4b): leaf-bearing shoot. Short internodes with a
-  // subtle maple zigzag at each leaf node, tapering delicately toward the
-  // terminal bud so shoots never read as stiff straight wires.
+  // Order 4 (and optional 4b): leaf-bearing shoot. Short stout woody internodes
+  // with a subtle maple zigzag at each opposite-paired leaf node, tapering cleanly
+  // toward a leafy terminal rosette so shoots never read as bare wires or orphan leaves.
   const growShoot = (
     root: V3,
     dir0: V3,
@@ -662,17 +734,23 @@ function makeCanopyBuilder(spec: CanopySpec) {
     p2: Pivot,
     p3In: Pivot | null,
     tqIn: [number, number, number, number],
+    parentTwigIdx: number,
     allowFork: boolean,
   ) => {
     const opposite = species === "maple";
     const p3: Pivot = p3In ?? [root[0], root[1], root[2], pivSeed()];
     const tq: [number, number, number, number] = p3In ? tqIn : [tqIn[0], tqIn[1], tqIn[2], torque(dir0)];
-    const nodes = allowFork ? Math.round(r(3.0, 4.4)) : Math.round(r(2.0, 3.0));
-    const step = len / nodes;
+    const rawNodes = allowFork ? Math.round(r(2.6, 3.8)) : Math.round(r(1.8, 2.6));
+    // thinned boughs naturally produce compact 1-node brachyblast spurs instead of bare twigs
+    const isSpur = keep < 1 && K() > Math.min(0.95, keep + 0.16);
+    const nodes = isSpur ? 1 : rawNodes;
+    const effLen = isSpur ? len * 0.44 : len;
+    const step = effLen / nodes;
     let pos: V3 = root;
     let dir = norm3(dir0);
-    let w = Math.min(species === "locust" ? 0.0044 : 0.0052, Math.max(species === "locust" ? 0.0028 : 0.0034, dStart));
-    const minW = species === "locust" ? 0.0018 : 0.0020;
+    let prevTwig = parentTwigIdx;
+    let w = Math.min(species === "locust" ? 0.0072 : 0.0094, Math.max(species === "locust" ? 0.0048 : 0.0064, dStart));
+    const minW = species === "locust" ? 0.0038 : 0.0048;
     const curveBias = r(-0.16, 0.16);
     const zigSign0 = R() < 0.5 ? 1 : -1;
     const zFloor = WALL_CLEAR - curRefZ;
@@ -693,37 +771,62 @@ function makeCanopyBuilder(spec: CanopySpec) {
         const maxNeg = -(room * 0.40) / Math.max(step, 0.04);
         if (dir[2] < maxNeg) dir = norm3([dir[0], dir[1] + 0.05, maxNeg]);
       }
-      const l = step * (1 - 0.22 * (k / nodes)) * r(0.84, 1.14);
+      const l = step * (1 - 0.20 * (k / nodes)) * r(0.84, 1.12);
       const q: V3 = [pos[0] + dir[0] * l, pos[1] + dir[1] * l, Math.max(zFloor, pos[2] + dir[2] * l)];
-      const w2 = Math.max(minW, w * 0.76);
-      emitTwig(pos, q, w, w2, p0, p1, p2, p3, tq);
+      const w2 = Math.max(minW, w * 0.86);
+      prevTwig = emitTwig(pos, q, w, w2, p0, p1, p2, p3, tq, prevTwig, 4);
 
       const [, uAxis] = basis(dir);
-      const sides = opposite ? [-1, 1] : [k % 2 ? -1 : 1];
-      for (const side of sides) {
-        if (allowFork && k < nodes - 1 && R() < (species === "locust" ? 0.10 : 0.15)) {
-          const subAngle = side * r(0.52, 0.82); // 30-47 deg
+      const keepPair = keep >= 1 || K() <= Math.min(1, 0.45 + 0.55 * keep);
+      if (opposite) {
+        // Norway maple grows opposite-paired leaves or forked opposite side-shoots at each node
+        const forked = allowFork && !isSpur && k < nodes - 1 && R() < 0.16;
+        if (forked) {
+          const forkSide = R() < 0.5 ? 1 : -1;
+          const subAngle = forkSide * r(0.52, 0.82);
           const subDir = norm3(add3(rotAxis(dir, uAxis, subAngle), scale3(uAxis, r(-0.08, 0.22))));
-          growShoot(q, subDir, len * r(0.45, 0.62), w2 * 0.76, species, leafRange, leafScale * 0.92, p0, p1, p2, p3, tq, false);
-        } else if (R() < 0.91) {
+          growShoot(q, subDir, len * r(0.45, 0.60), w2 * 0.88, species, leafRange, leafScale * 0.92, p0, p1, p2, p3, tq, prevTwig, false);
+          // opposite side bears a companion leaf
+          const compSplay = -forkSide * r(0.68, 1.14);
+          const compDir = norm3(add3(rotAxis(dir, uAxis, compSplay), scale3(uAxis, r(-0.14, 0.24))));
+          emitLeaf(q, norm3([compDir[0], compDir[1], compDir[2] * 0.38 + r(-0.12, 0.12)]), lSize(0.92), species, p0, p1, p2, p3, tq, prevTwig, zFloor);
+        } else if (keepPair && R() < 0.94) {
+          for (const side of [-1, 1]) {
+            const splay = side * r(0.66, 1.18);
+            const leafDir = norm3(add3(rotAxis(dir, uAxis, splay), scale3(uAxis, r(-0.14, 0.24))));
+            const ld = norm3([leafDir[0], leafDir[1], leafDir[2] * 0.38 + r(-0.14, 0.14)]);
+            emitLeaf(q, ld, lSize(0.92 + 0.16 * (1 - t * 0.3)), species, p0, p1, p2, p3, tq, prevTwig, zFloor);
+          }
+        }
+      } else {
+        const side = k % 2 ? -1 : 1;
+        if (allowFork && !isSpur && k < nodes - 1 && R() < (species === "locust" ? 0.10 : 0.15)) {
+          const subAngle = side * r(0.52, 0.82);
+          const subDir = norm3(add3(rotAxis(dir, uAxis, subAngle), scale3(uAxis, r(-0.08, 0.22))));
+          growShoot(q, subDir, len * r(0.45, 0.62), w2 * 0.86, species, leafRange, leafScale * 0.92, p0, p1, p2, p3, tq, prevTwig, false);
+        } else if (keepPair && R() < 0.91) {
           const splay = side * r(0.68, 1.24);
           const leafDir = norm3(add3(rotAxis(dir, uAxis, splay), scale3(uAxis, r(-0.14, 0.26))));
           const ld = norm3([leafDir[0], leafDir[1], leafDir[2] * 0.38 + r(-0.15, 0.15)]);
-          emitLeaf(q, ld, lSize(0.92 + 0.16 * (1 - t * 0.3)), species, p0, p1, p2, p3, tq);
+          emitLeaf(q, ld, lSize(0.92 + 0.16 * (1 - t * 0.3)), species, p0, p1, p2, p3, tq, prevTwig, zFloor);
         }
       }
       pos = q;
       w = w2;
     }
 
-    // terminal bud: always bears a crisp leaf bouquet
+    // terminal bud: always bears a crisp opposite-paired maple spray (never a bare twig tip)
     const [, uEnd] = basis(dir);
-    emitLeaf(pos, norm3([dir[0], dir[1], dir[2] * 0.38]), lSize(0.96), species, p0, p1, p2, p3, tq);
     if (opposite) {
-      for (const side of [-1, 1]) {
-        const ld = rotAxis(dir, uEnd, side * r(0.72, 1.06));
-        emitLeaf(pos, norm3([ld[0], ld[1], ld[2] * 0.38]), lSize(0.86), species, p0, p1, p2, p3, tq);
+      if (!isSpur || K() < 0.72) {
+        emitLeaf(pos, norm3([dir[0], dir[1], dir[2] * 0.36]), lSize(0.96), species, p0, p1, p2, p3, tq, prevTwig, zFloor);
       }
+      for (const side of [-1, 1]) {
+        const ld = rotAxis(dir, uEnd, side * r(0.68, 1.02));
+        emitLeaf(pos, norm3([ld[0], ld[1], ld[2] * 0.36]), lSize(0.88), species, p0, p1, p2, p3, tq, prevTwig, zFloor);
+      }
+    } else {
+      emitLeaf(pos, norm3([dir[0], dir[1], dir[2] * 0.38]), lSize(0.96), species, p0, p1, p2, p3, tq, prevTwig, zFloor);
     }
   };
 
@@ -741,14 +844,15 @@ function makeCanopyBuilder(spec: CanopySpec) {
     p0: Pivot,
     p1: Pivot,
     tqIn: [number, number, number, number],
+    parentTwigIdx: number,
     crotchOut = 0,
   ) => {
     const p2: Pivot = [root[0], root[1], root[2], pivSeed()];
     const tq: [number, number, number, number] = [tqIn[0], tqIn[1], torque(dir0), 0];
-    const clampedLen = Math.min(0.68, len);
-    const dEnd = Math.max(0.0036, dStart * 0.28);
-    const segs = clampedLen > 0.48 ? 7 : 5;
-    const chain = growLimb(root, dir0, clampedLen, dStart, dEnd, segs, 0.18, 0.28, 0.085, p0, p1, p2, NONE, tq, crotchOut, 0.12);
+    const clampedLen = Math.min(0.64, len);
+    const dEnd = Math.max(0.0070, dStart * 0.38);
+    const segs = clampedLen > 0.46 ? 7 : 5;
+    const chain = growLimb(root, dir0, clampedLen, dStart, dEnd, segs, 0.18, 0.28, 0.085, p0, p1, p2, NONE, tq, parentTwigIdx, 3, crotchOut, 0.12);
 
     // compact leafy shoots along the outer 75% so no long bare twig spans remain
     const nShoots = R() < density ? 4 : 3;
@@ -765,8 +869,8 @@ function makeCanopyBuilder(spec: CanopySpec) {
       const [, up] = basis(tang);
       const forkAng = side * r(0.52, 0.86); // 30-49 deg
       const sDir = awayFromWall(p, add3(rotAxis(tang, up, forkAng), scale3(up, r(-0.14, 0.26))), curRefZ);
-      const sLen = r(0.16, 0.27) * (1.06 - 0.20 * u);
-      growShoot(p, sDir, sLen, Math.min(0.0052, chain.diams[idx] * 0.54), species, leafRange, leafScale, p0, p1, p2, null, tq, s >= nShoots - 2);
+      const sLen = r(0.14, 0.23) * (1.06 - 0.20 * u);
+      growShoot(p, sDir, sLen, Math.min(0.0090, Math.max(0.0066, chain.diams[idx] * 0.68)), species, leafRange, leafScale, p0, p1, p2, null, tq, chain.twigIds[idx], s >= nShoots - 2);
       side = -side;
     }
 
@@ -775,10 +879,11 @@ function makeCanopyBuilder(spec: CanopySpec) {
     const tDir = chain.dirs[chain.dirs.length - 1];
     const [, tUp] = basis(tDir);
     const tipD = chain.diams[chain.diams.length - 1];
+    const tipTwig = chain.twigIds[chain.twigIds.length - 1];
     const s1 = rotAxis(tDir, tUp, r(0.42, 0.68));
     const s2 = rotAxis(tDir, tUp, -r(0.42, 0.68));
-    growShoot(tip, norm3([s1[0], s1[1] + 0.14, s1[2]]), r(0.18, 0.28), Math.min(0.0048, tipD * 0.74), species, leafRange, leafScale, p0, p1, p2, null, tq, true);
-    growShoot(tip, norm3([s2[0], s2[1] + 0.08, s2[2]]), r(0.15, 0.24), Math.min(0.0042, tipD * 0.66), species, leafRange, leafScale * 0.94, p0, p1, p2, null, tq, false);
+    growShoot(tip, norm3([s1[0], s1[1] + 0.14, s1[2]]), r(0.15, 0.24), Math.min(0.0086, Math.max(0.0064, tipD * 0.84)), species, leafRange, leafScale, p0, p1, p2, null, tq, tipTwig, true);
+    growShoot(tip, norm3([s2[0], s2[1] + 0.08, s2[2]]), r(0.13, 0.20), Math.min(0.0080, Math.max(0.0060, tipD * 0.78)), species, leafRange, leafScale * 0.94, p0, p1, p2, null, tq, tipTwig, false);
   };
 
   // Order 2: secondary branch forking off a primary bough
@@ -793,13 +898,14 @@ function makeCanopyBuilder(spec: CanopySpec) {
     leafScale: number,
     p0: Pivot,
     tq0: number,
+    parentTwigIdx: number,
     crotchOut = 0,
   ) => {
     const p1: Pivot = [root[0], root[1], root[2], pivSeed()];
     const tq: [number, number, number, number] = [tq0, torque(dir0), 0, 0];
-    const dEnd = Math.max(0.009, dStart * 0.30);
+    const dEnd = Math.max(0.011, dStart * 0.34);
     const segs = len > 1.35 ? 10 : 8;
-    const chain = growLimb(root, dir0, len, dStart, dEnd, segs, 0.24, 0.26, 0.072, p0, p1, NONE, NONE, tq, crotchOut, 0.055);
+    const chain = growLimb(root, dir0, len, dStart, dEnd, segs, 0.24, 0.26, 0.072, p0, p1, NONE, NONE, tq, parentTwigIdx, 2, crotchOut, 0.055);
 
     // 2-3 lateral tertiaries diverging organically into 3D space (not parallel tracks)
     const nTert = len > 1.45 && R() < density ? 3 : 2;
@@ -813,9 +919,9 @@ function makeCanopyBuilder(spec: CanopySpec) {
       const forkAng = side * r(0.50, 0.84); // 29-48 deg
       const elevBias = r(-0.22, 0.26) + 0.10 * u;
       const bDir = awayFromWall(p, add3(rotAxis(tang, up, forkAng * 0.68), scale3(up, elevBias)), curRefZ);
-      const bLen = Math.min(0.68, len * r(0.30, 0.44) * (1.06 - 0.22 * u));
-      const bD = Math.max(0.008, chain.diams[idx] * r(0.45, 0.60));
-      growTertiary(p, bDir, bLen, bD, species, leafRange, density, leafScale, p0, p1, tq, forkAng * 0.32);
+      const bLen = Math.min(0.64, len * r(0.30, 0.44) * (1.06 - 0.22 * u));
+      const bD = Math.max(0.0095, chain.diams[idx] * r(0.48, 0.62));
+      growTertiary(p, bDir, bLen, bD, species, leafRange, density, leafScale, p0, p1, tq, chain.twigIds[idx], forkAng * 0.32);
       side = -side;
     }
 
@@ -829,7 +935,7 @@ function makeCanopyBuilder(spec: CanopySpec) {
         const [, up] = basis(tang);
         const sAng = side * r(0.65, 1.05);
         const sDir = awayFromWall(p, add3(rotAxis(tang, up, sAng), scale3(up, r(-0.10, 0.24))), curRefZ);
-        growShoot(p, sDir, r(0.14, 0.22), Math.min(0.0046, chain.diams[idx] * 0.36), species, leafRange, leafScale * 0.92, p0, p1, NONE, null, tq, false);
+        growShoot(p, sDir, r(0.12, 0.19), Math.min(0.0080, Math.max(0.0062, chain.diams[idx] * 0.45)), species, leafRange, leafScale * 0.92, p0, p1, NONE, null, tq, chain.twigIds[idx], false);
         side = -side;
       }
     }
@@ -839,15 +945,16 @@ function makeCanopyBuilder(spec: CanopySpec) {
     const tDir = chain.dirs[chain.dirs.length - 1];
     const [, tUp] = basis(tDir);
     const tipD = chain.diams[chain.diams.length - 1];
+    const tipTwig = chain.twigIds[chain.twigIds.length - 1];
     const split = r(0.40, 0.60);
-    const dA = Math.max(0.008, tipD * Math.pow(split, 1 / LEONARDO));
-    const dB = Math.max(0.007, tipD * Math.pow(1 - split, 1 / LEONARDO));
+    const dA = Math.max(0.0095, tipD * Math.pow(split, 1 / LEONARDO));
+    const dB = Math.max(0.0085, tipD * Math.pow(1 - split, 1 / LEONARDO));
     const angA = r(0.44, 0.72);
     const angB = -r(0.44, 0.72);
     const dirA = norm3(add3(rotAxis(tDir, tUp, angA * 0.7), scale3(tUp, r(0.04, 0.22))));
     const dirB = norm3(add3(rotAxis(tDir, tUp, angB * 0.7), scale3(tUp, r(-0.14, 0.14))));
-    growTertiary(tip, dirA, Math.min(0.68, len * r(0.32, 0.44)), dA, species, leafRange, density, leafScale, p0, p1, tq, angA * 0.3);
-    growTertiary(tip, dirB, Math.min(0.62, len * r(0.28, 0.38)), dB, species, leafRange, density, leafScale, p0, p1, tq, angB * 0.3);
+    growTertiary(tip, dirA, Math.min(0.64, len * r(0.32, 0.44)), dA, species, leafRange, density, leafScale, p0, p1, tq, tipTwig, angA * 0.3);
+    growTertiary(tip, dirB, Math.min(0.58, len * r(0.28, 0.38)), dB, species, leafRange, density, leafScale, p0, p1, tq, tipTwig, angB * 0.3);
   };
 
   const buildTemplate = (tree: TreeSpec) => {
@@ -859,6 +966,7 @@ function makeCanopyBuilder(spec: CanopySpec) {
     // independent seeded stream for each template's trunk & leaders
     R = rng((spec.seed ^ Math.imul(tree.seedTag, 0x85ebca6b)) >>> 0);
     keep = 1;
+    K = rng((spec.seed ^ Math.imul(tree.seedTag + 3, 0x165667b1)) >>> 0);
 
     // combine trunk spine stops and exact bough attachH so every primary bough
     // starts on an exact trunk vertex (zero mid-segment splits)
@@ -872,7 +980,8 @@ function makeCanopyBuilder(spec: CanopySpec) {
     let prevH = 0;
     let curD = tree.trunkD * 1.15;
     let lastDir: V3 = [0, 1, 0];
-    const attachNodes: { plan: BoughPlan; pos: V3; diam: number }[] = [];
+    let trunkTwig = -1;
+    const attachNodes: { plan: BoughPlan; pos: V3; diam: number; twigIdx: number }[] = [];
     const trunkZFloor = WALL_CLEAR + 0.8 - curRefZ;
 
     for (const st of stops) {
@@ -884,14 +993,14 @@ function makeCanopyBuilder(spec: CanopySpec) {
         lastDir = norm3([next[0] - pos[0], next[1] - pos[1], next[2] - pos[2]]);
         const taper = prevH < 0.8 ? 0.88 : 1 - 0.025 * dh;
         const nextD = Math.max(0.08, curD * taper);
-        emitTwig(pos, next, curD, nextD, NONE, NONE, NONE, NONE, [0, 0, 0, 0]);
+        trunkTwig = emitTwig(pos, next, curD, nextD, NONE, NONE, NONE, NONE, [0, 0, 0, 0], trunkTwig, 0);
         pos = next;
         curD = nextD;
         prevH = st.h;
       }
       if (st.plan) {
         const bDiam = Math.min(curD * 0.72, tree.trunkD * st.plan.diamFrac);
-        attachNodes.push({ plan: st.plan, pos, diam: bDiam });
+        attachNodes.push({ plan: st.plan, pos, diam: bDiam, twigIdx: trunkTwig });
         curD = pipeRemain(curD, bDiam * 0.72, 0.78);
       }
     }
@@ -904,12 +1013,12 @@ function makeCanopyBuilder(spec: CanopySpec) {
       { dir: [0.46, 0.84, -0.26], length: 2.9, diamFrac: 0.62, density: 0.68, leafScale: 1.0 },
     ];
     for (const ld of leaders) {
-      growSecondary(pos, norm3(ld.dir), ld.length, curD * ld.diamFrac, tree.species, tree.leafSize, ld.density, ld.leafScale ?? 1, topP0, topTq0);
+      growSecondary(pos, norm3(ld.dir), ld.length, curD * ld.diamFrac, tree.species, tree.leafSize, ld.density, ld.leafScale ?? 1, topP0, topTq0, trunkTwig);
     }
 
     // Order 1: grow each primary scaffold bough from its exact vertex on the trunk
     let bIdx = 0;
-    for (const { plan, pos: bRoot, diam: bDiam } of attachNodes) {
+    for (const { plan, pos: bRoot, diam: bDiam, twigIdx: bParentTwig } of attachNodes) {
       const sIdx = plan.seedIdx ?? bIdx;
       bIdx++;
       // independent seeded stream per bough so tuning one bough never disturbs others
@@ -920,7 +1029,7 @@ function makeCanopyBuilder(spec: CanopySpec) {
       const p0: Pivot = [bRoot[0], bRoot[1], bRoot[2], pivSeed()];
       const tq0 = torque(bDir);
       const segs = 20;
-      const dEnd = Math.max(0.018, bDiam * 0.24);
+      const dEnd = Math.max(0.020, bDiam * 0.25);
       const chain = growLimb(
         bRoot,
         bDir,
@@ -936,6 +1045,8 @@ function makeCanopyBuilder(spec: CanopySpec) {
         NONE,
         NONE,
         [tq0, 0, 0, 0],
+        bParentTwig,
+        1,
         0,
         0.025,
       );
@@ -951,10 +1062,10 @@ function makeCanopyBuilder(spec: CanopySpec) {
         const elev = (plan.secElev ?? 0) + (s % 2 === 0 ? r(0.04, 0.24) : r(-0.18, 0.08)) + 0.08 * u;
         const secDir = awayFromWall(p, add3(rotAxis(tang, up, forkAng * 0.68), scale3(up, elev)), curRefZ);
         const secLen = plan.length * r(0.28, 0.40) * (1.08 - 0.28 * u);
-        const secD = Math.max(0.016, chain.diams[idx] * r(0.44, 0.58));
+        const secD = Math.max(0.017, chain.diams[idx] * r(0.46, 0.60));
         // inner crown is naturally sparser than the outer leafy shell
         const secDens = s === 0 ? plan.density * 0.65 : plan.density;
-        growSecondary(p, secDir, secLen, secD, tree.species, tree.leafSize, secDens, plan.leafScale ?? 1, p0, tq0, forkAng * 0.32);
+        growSecondary(p, secDir, secLen, secD, tree.species, tree.leafSize, secDens, plan.leafScale ?? 1, p0, tq0, chain.twigIds[idx], forkAng * 0.32);
         side = -side;
       }
 
@@ -963,15 +1074,16 @@ function makeCanopyBuilder(spec: CanopySpec) {
       const tDir = chain.dirs[chain.dirs.length - 1];
       const [, tUp] = basis(tDir);
       const tipD = chain.diams[chain.diams.length - 1];
+      const tipTwig = chain.twigIds[chain.twigIds.length - 1];
       const split = r(0.42, 0.58);
-      const d1 = Math.max(0.013, tipD * Math.pow(split, 1 / LEONARDO));
-      const d2 = Math.max(0.012, tipD * Math.pow(1 - split, 1 / LEONARDO));
+      const d1 = Math.max(0.014, tipD * Math.pow(split, 1 / LEONARDO));
+      const d2 = Math.max(0.013, tipD * Math.pow(1 - split, 1 / LEONARDO));
       const a1 = r(0.40, 0.64);
       const a2 = -r(0.40, 0.64);
       const dir1 = norm3(add3(rotAxis(tDir, tUp, a1 * 0.7), scale3(tUp, (plan.secElev ?? 0) + r(0.02, 0.18))));
       const dir2 = norm3(add3(rotAxis(tDir, tUp, a2 * 0.7), scale3(tUp, (plan.secElev ?? 0) + r(-0.14, 0.12))));
-      growSecondary(tip, dir1, plan.length * r(0.28, 0.38), d1, tree.species, tree.leafSize, plan.density, plan.leafScale ?? 1, p0, tq0, a1 * 0.3);
-      growSecondary(tip, dir2, plan.length * r(0.25, 0.34), d2, tree.species, tree.leafSize, plan.density, plan.leafScale ?? 1, p0, tq0, a2 * 0.3);
+      growSecondary(tip, dir1, plan.length * r(0.28, 0.38), d1, tree.species, tree.leafSize, plan.density, plan.leafScale ?? 1, p0, tq0, tipTwig, a1 * 0.3);
+      growSecondary(tip, dir2, plan.length * r(0.25, 0.34), d2, tree.species, tree.leafSize, plan.density, plan.leafScale ?? 1, p0, tq0, tipTwig, a2 * 0.3);
     }
 
     templates.push({
@@ -1058,6 +1170,9 @@ function makeCanopyBuilder(spec: CanopySpec) {
       leafCount: leaves.length / STRIDE,
       twigs: new Float32Array(twigs),
       twigCount: twigs.length / STRIDE,
+      twigParent: new Int32Array(twigParent),
+      twigOrder: new Uint8Array(twigOrder),
+      leafParentTwig: new Int32Array(leafParentTwig),
       templates,
       instances,
       depths: DEPTHS,
@@ -1127,6 +1242,8 @@ export function drawAtlas(): HTMLCanvasElement {
   tile(TILE.locust, (g) => locust(g, 0));
   tile(TILE.locust + 1, (g) => locust(g, 1));
   tile(TILE.locust + 2, (g) => locust(g, 2));
+  tile(TILE.maple3, (g) => maple(g, 2));
+  tile(TILE.maple4, (g) => maple(g, 3));
   return c;
 }
 
@@ -1146,65 +1263,113 @@ function polar(g: CanvasRenderingContext2D, base: V2, r: (th: number) => number)
   g.fill();
 }
 
-function petiole(g: CanvasRenderingContext2D, to: V2, w: number) {
+/** short fleshy sinus collar right where the 3D woody petiole joins the blade */
+function sinusCollar(g: CanvasRenderingContext2D, base: V2, w: number) {
   g.lineWidth = w;
   g.beginPath();
-  g.moveTo(0, 0);
-  g.quadraticCurveTo(to[0] * 0.5 + 4, to[1] * 0.5, to[0], to[1] + 2);
+  g.moveTo(base[0], base[1] - 18);
+  g.lineTo(base[0], base[1] + 6);
   g.stroke();
+}
+
+const MAPLE_SINUS_Y = Math.round(SINUS_V * TILE_PX);
+
+const MAPLE_VARIANTS = [
+  // 0: classic balanced mature Norway maple
+  {
+    R: 124,
+    K: 14,
+    serr: 0.011,
+    lobes: [
+      { a: 0, l: 1.0, w: 0.64 },
+      { a: 1.02, l: 0.95, w: 0.62 },
+      { a: -1.02, l: 0.95, w: 0.62 },
+      { a: 2.08, l: 0.50, w: 0.50 },
+      { a: -2.08, l: 0.50, w: 0.50 },
+    ],
+  },
+  // 1: gently asymmetric mid-crown leaf
+  {
+    R: 124,
+    K: 14,
+    serr: 0.013,
+    lobes: [
+      { a: 0.05, l: 0.96, w: 0.61 },
+      { a: 1.00, l: 1.00, w: 0.64 },
+      { a: -1.07, l: 0.89, w: 0.59 },
+      { a: 2.10, l: 0.46, w: 0.49 },
+      { a: -2.03, l: 0.54, w: 0.51 },
+    ],
+  },
+  // 2: broad sun-crown leaf with deeper rounded sinuses & lively edge teeth
+  {
+    R: 125,
+    K: 15,
+    serr: 0.015,
+    lobes: [
+      { a: -0.04, l: 0.98, w: 0.66 },
+      { a: 1.07, l: 0.97, w: 0.65 },
+      { a: -0.99, l: 0.99, w: 0.63 },
+      { a: 2.14, l: 0.53, w: 0.52 },
+      { a: -2.11, l: 0.48, w: 0.48 },
+    ],
+  },
+  // 3: graceful slender-lobed outer-shoot leaf with elongated acuminate tips
+  {
+    R: 123,
+    K: 14.5,
+    serr: 0.012,
+    lobes: [
+      { a: 0.03, l: 1.05, w: 0.56 },
+      { a: 0.96, l: 0.92, w: 0.56 },
+      { a: -1.04, l: 0.95, w: 0.57 },
+      { a: 2.02, l: 0.46, w: 0.47 },
+      { a: -2.07, l: 0.49, w: 0.48 },
+    ],
+  },
+] as const;
+
+/** exact Norway maple polar radius in 256 px atlas space (shared by WebGL atlas and pencil sketch) */
+export function mapleRadius(th: number, variant: number): number {
+  const spec = MAPLE_VARIANTS[((variant % 4) + 4) % 4];
+  const wrap = (d: number) => {
+    const ad = Math.abs(d);
+    return ad > Math.PI ? Math.PI * 2 - ad : ad;
+  };
+  let acc = 0;
+  for (const lb of spec.lobes) {
+    const u = wrap(th - lb.a) / lb.w;
+    let v = Math.pow(Math.max(0, 1 - u * u), 0.55) * lb.l;
+    v += 0.17 * lb.l * Math.pow(Math.max(0, 1 - u / 0.155), 1.4);
+    if (lb.l > 0.78) {
+      for (const tu of [0.48, -0.48, 0.76, -0.76]) {
+        const d = Math.abs(u - tu);
+        v += (Math.abs(tu) > 0.6 ? 0.075 : 0.105) * lb.l * Math.pow(Math.max(0, 1 - d / 0.09), 1.3);
+      }
+    }
+    acc += Math.exp(v * spec.K);
+  }
+  acc += Math.exp(0.12 * spec.K);
+  const baseR = (Math.log(acc) / spec.K) * spec.R;
+  // gentle fine organic margin wave + subtle serration hint along outer lobe rims
+  const edgeWave = 1 + spec.serr * Math.sin(th * 19 + variant * 1.7) * Math.min(1, baseR / 95);
+  return baseR * edgeWave;
 }
 
 /** Norway maple: five broad lobes and two small basal ones, each lobe drawn
  * out into a fine point with a couple of long teeth, the sinuses rounded and
  * cut about half way in */
 function maple(g: CanvasRenderingContext2D, variant: number) {
-  const base: V2 = [0, 96];
-  petiole(g, base, 5.5);
-  const R = 118;
-  const lobes =
-    variant === 0
-      ? [
-          { a: 0, l: 1.0, w: 0.64 },
-          { a: 1.02, l: 0.95, w: 0.62 },
-          { a: -1.02, l: 0.95, w: 0.62 },
-          { a: 2.08, l: 0.5, w: 0.5 },
-          { a: -2.08, l: 0.5, w: 0.5 },
-        ]
-      : [
-          { a: 0.04, l: 0.96, w: 0.62 },
-          { a: 1.0, l: 1.0, w: 0.64 },
-          { a: -1.06, l: 0.9, w: 0.6 },
-          { a: 2.1, l: 0.46, w: 0.5 },
-          { a: -2.04, l: 0.54, w: 0.5 },
-        ];
-  const wrap = (d: number) => {
-    d = Math.abs(d);
-    return d > Math.PI ? Math.PI * 2 - d : d;
-  };
-  const K = 14;
-  polar(g, base, (th) => {
-    let acc = 0;
-    for (const lb of lobes) {
-      const u = wrap(th - lb.a) / lb.w;
-      let v = Math.pow(Math.max(0, 1 - u * u), 0.55) * lb.l;
-      v += 0.16 * lb.l * Math.pow(Math.max(0, 1 - u / 0.16), 1.4);
-      if (lb.l > 0.8)
-        for (const tu of [0.5, -0.5, 0.78, -0.78]) {
-          const d = Math.abs(u - tu);
-          v += (Math.abs(tu) > 0.6 ? 0.07 : 0.1) * lb.l * Math.pow(Math.max(0, 1 - d / 0.09), 1.3);
-        }
-      acc += Math.exp(v * K);
-    }
-    acc += Math.exp(0.12 * K);
-    return (Math.log(acc) / K) * R;
-  });
+  const base: V2 = [0, MAPLE_SINUS_Y];
+  sinusCollar(g, base, 7.0);
+  polar(g, base, (th) => mapleRadius(th, variant));
 }
 
 /** littleleaf linden: a heart, finely serrate, with a short drawn-out tip */
 function linden(g: CanvasRenderingContext2D) {
-  const base: V2 = [0, 92];
-  petiole(g, base, 4.5);
-  const R = 96;
+  const base: V2 = [0, MAPLE_SINUS_Y];
+  sinusCollar(g, base, 6.0);
+  const R = 104;
   polar(g, base, (th) => {
     const c = 0.5 * (1 + Math.cos(th));
     let rr = R * (0.16 + 0.9 * Math.pow(c, 0.85));
@@ -1224,7 +1389,7 @@ function locust(g: CanvasRenderingContext2D, variant: number) {
     { pairs: 9, len: 26, wid: 8.6, bow: 10, rake: 0.44, stag: 4 },
   ][variant];
   const rachis = (t: number): V2 => [V.bow * 4 * t * (1 - t) - 3 * t * t, t * 242];
-  g.lineWidth = 2.6;
+  g.lineWidth = 3.8;
   g.beginPath();
   for (let k = 0; k <= 24; k++) {
     const [x, y] = rachis(k / 24);

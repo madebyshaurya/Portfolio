@@ -18,7 +18,7 @@ const column = "mx-auto w-full max-w-[540px]";
 // (the ::after grows each link's tap target to about 40 px tall without moving the line;
 // the pencil layer around them draws the underline on hover)
 const caption =
-  "relative rounded-[2px] text-zinc-500 transition-colors duration-200 after:absolute after:-inset-x-2 after:-inset-y-3 after:content-[''] hover:text-zinc-900 focus-visible:text-zinc-900 focus-visible:outline-[1.5px] focus-visible:outline-offset-[3px] focus-visible:outline-zinc-900";
+  "relative rounded-[2px] text-zinc-500 transition-[color,opacity] duration-200 after:absolute after:-inset-x-2 after:-inset-y-3 after:content-[''] hover:text-zinc-900 active:opacity-70 focus-visible:text-zinc-900 focus-visible:outline-[1.5px] focus-visible:outline-offset-[3px] focus-visible:outline-zinc-900";
 
 /** who the page is about, for search engines: the person, his work, and his profiles */
 const person = {

@@ -141,13 +141,13 @@ export function conditions(ms: number): Conditions {
   const frontSun = Math.max(0, -(Math.sin(vRad) * sun.dir[0] + Math.cos(vRad) * sun.dir[1])) * Math.max(0, sun.dir[2] + 0.05);
   const meter = 0.48 * luminance(st.bands[0]) + 0.52 * luminance(st.bands[1]) + 0.072 * luminance(st.sunE) * frontSun + dark * 0.5e-6 + deep * 1.4e-5;
   const k = 0.72 * Math.pow(Math.max(meter, 1e-9), -0.9);
-  // auto white balance, partial (a grey world taken a third of the way, on
-  // both axes, amber-blue and green-magenta): it pulls the sky some of the
-  // way to neutral, so dusk stays blue and sunset warm, just less so, and a
-  // golden-hour sky whose raw colour leans green doesn't come out mint
+  // auto white balance, gentler under clear noon sky and deep night so
+  // California cerulean and midnight navy stay pure, stronger through golden
+  // hour and dusk where raw Mie scatter can lean green-yellow
   const ref: Vec3 = [0, 1, 2].map((i) => 0.5 * (st.bands[1][i] + st.horizon[i])) as Vec3;
   const lw = luminance(ref);
-  let wb: Vec3 = [0, 1, 2].map((i) => Math.max(0.75, Math.min(1.35, Math.pow(lw / Math.max(ref[i], 1e-14), 0.3)))) as Vec3;
+  const wbPull = 0.16 + 0.14 * smooth(14, 4, sun.alt) * smooth(-12, -5, sun.alt);
+  let wb: Vec3 = [0, 1, 2].map((i) => Math.max(0.76, Math.min(1.34, Math.pow(lw / Math.max(ref[i], 1e-14), wbPull)))) as Vec3;
   const norm = lw / Math.max(luminance([ref[0] * wb[0], ref[1] * wb[1], ref[2] * wb[2]]), 1e-14);
   wb = [wb[0] * norm, wb[1] * norm, wb[2] * norm];
   return { ms, sun, moon, mIrr, fog, dark, glow, st, k, wb, local, gold: grassGold(ms) };

@@ -231,13 +231,13 @@ type V3 = [number, number, number];
 // streets, trees, shade); grass is its coastal winter olive-green here
 const ALBEDO: V3[] = [
   [0, 0, 0],
-  [0.158, 0.155, 0.152], // city: bright sunlit SF white/cream/pale-grey stucco & roofs over dark streets
-  [0.118, 0.124, 0.132], // downtown: glass, concrete and stone towers
-  [0.026, 0.036, 0.018], // coastal grass (muted Marin/East Bay olive-green, never neon)
-  [0.016, 0.026, 0.017], // Presidio Monterey cypress & eucalyptus canopy
-  [0.105, 0.103, 0.100], // port cranes and yards
-  [0.056, 0.044, 0.034], // Franciscan chert, Fort Point & coastal sand/bluffs
-  [0.022, 0.030, 0.016], // Marin coastal scrub
+  [0.132, 0.130, 0.128], // city: soft coastal SF warm cream/limestone/slate stucco & roofs
+  [0.106, 0.114, 0.126], // downtown: atmospheric glass, concrete and stone towers
+  [0.022, 0.032, 0.019], // coastal grass (muted Marin/East Bay olive-sage, never muddy or neon)
+  [0.014, 0.024, 0.018], // Presidio Monterey cypress & eucalyptus canopy
+  [0.095, 0.093, 0.092], // port cranes and yards
+  [0.052, 0.042, 0.035], // Franciscan chert, Fort Point & coastal sand/bluffs
+  [0.019, 0.027, 0.018], // Marin coastal scrub
 ];
 
 /** fast deterministic 2D integer hash in [0, 1) */
@@ -361,11 +361,11 @@ function grid(): Grid {
         mat[k] = beach ? MAT.rock : MAT.forest;
         lit[k] = 0.08 * jit;
         z[k] = Math.min(z[k], beach ? 4.5 : 8);
-      } else if ((box(37.7865, 37.8075, -122.505, -122.448) && !(lat < 37.791 && lon > -122.456)) || box(37.78, 37.79, -122.513, -122.49)) {
-        // the Presidio's dense Monterey cypress and eucalyptus woods, with tall uneven crowns
+      } else if ((box(37.7865, 37.8125, -122.505, -122.448) && !(lat < 37.791 && lon > -122.456)) || box(37.78, 37.79, -122.513, -122.49)) {
+        // the Presidio's dense Monterey cypress and eucalyptus woods, extending north to the Fort Point bluff
         const treeClump = vnoise(x / 180 + 3.1, y / 180 - 2.4);
         mat[k] = MAT.forest;
-        lit[k] = 0.04 * jit;
+        lit[k] = 0.03 * jit;
         z[k] += 15 + 14 * treeClump;
       } else if (box(37.7645, 37.7725, -122.511, -122.453) || box(37.777, 37.7875, -122.516, -122.493)) {
         mat[k] = MAT.forest; lit[k] = 0.02; z[k] += 14 + 10 * vnoise(x / 200, y / 200); // Golden Gate Park, Lincoln Park
@@ -726,16 +726,16 @@ function headland(
   const sage = smooth(0.45, 0.88, cl.id);
   const ochre = smooth(0.10, 0.34, cl.id) * (0.45 + 0.55 * vnoise(wx / 18, wy / 18));
   const gapDark = (0.38 + 0.62 * smooth(0.05, 0.56, cl.h * 0.65 + cl.crevice * 0.35)) * frontShade;
-  const shrubR = (0.0115 + 0.0085 * sage + 0.0095 * ochre) * gapDark;
-  const shrubG = (0.0138 + 0.0082 * sage + 0.0055 * ochre) * gapDark;
-  const shrubB = (0.0078 + 0.0068 * sage + 0.0022 * ochre) * gapDark;
+  const shrubR = (0.0102 + 0.0072 * sage + 0.0068 * ochre) * gapDark;
+  const shrubG = (0.0132 + 0.0078 * sage + 0.0048 * ochre) * gapDark;
+  const shrubB = (0.0092 + 0.0076 * sage + 0.0028 * ochre) * gapDark;
 
-  // open hillside grass: muted coastal olive-ochre, never cartoonish bright green
-  const gTex = 0.72 + 0.52 * vnoise(x / 6.5 + 1.1, y / 6.5 - 2.3);
-  const dryPatch = smooth(0.35, 0.78, vnoise(wx / 32 - 1.4, wy / 32 + 2.7));
-  const grassR = (0.024 + 0.014 * dryPatch) * gTex;
-  const grassG = (0.025 + 0.006 * dryPatch) * gTex;
-  const grassB = (0.012 + 0.002 * dryPatch) * gTex;
+  // open hillside grass: rich muted coastal olive-sage, never muddy brown-yellow
+  const gTex = 0.76 + 0.44 * vnoise(x / 6.5 + 1.1, y / 6.5 - 2.3);
+  const dryPatch = smooth(0.38, 0.80, vnoise(wx / 32 - 1.4, wy / 32 + 2.7));
+  const grassR = (0.020 + 0.011 * dryPatch) * gTex;
+  const grassG = (0.024 + 0.006 * dryPatch) * gTex;
+  const grassB = (0.014 + 0.003 * dryPatch) * gTex;
   let r0 = grassR + (shrubR - grassR) * scrub;
   let g0 = grassG + (shrubG - grassG) * scrub;
   let b0 = grassB + (shrubB - grassB) * scrub;
@@ -744,9 +744,9 @@ function headland(
   if (rock > 0.01) {
     const chertMix = smooth(0.25, 0.72, vnoise(x / 16 - 2.4, y / 16 + 4.8));
     const rockShade = 0.62 + 0.52 * vnoise(x / 5.0 + 3.1, y / 5.0 - 1.7);
-    const stoneR = (0.036 + (0.062 - 0.036) * chertMix) * rockShade;
-    const stoneG = (0.030 + (0.031 - 0.030) * chertMix) * rockShade;
-    const stoneB = (0.022 + (0.018 - 0.022) * chertMix) * rockShade;
+    const stoneR = (0.032 + (0.048 - 0.032) * chertMix) * rockShade;
+    const stoneG = (0.028 + (0.029 - 0.028) * chertMix) * rockShade;
+    const stoneB = (0.024 + (0.020 - 0.024) * chertMix) * rockShade;
     r0 += (stoneR - r0) * rock;
     g0 += (stoneG - g0) * rock;
     b0 += (stoneB - b0) * rock;
@@ -1027,12 +1027,12 @@ export function* panoramaSteps(): Generator<void, Panorama, void> {
             if (mapped) {
               const m = g.mat[s.k];
               if (m === MAT.city || m === MAT.downtown) {
-                // high-contrast coastal stucco & street block variation; East Bay flats toned darker beneath hills
-                const ebScale = r > 14000 ? 0.64 : 1.0;
-                const blk = (0.58 + 0.84 * vnoise(x / 100, y / 100) * (0.68 + 0.64 * rand())) * ebScale;
-                const tint = (vnoise(x / 220 + 4.1, y / 220 - 1.9) - 0.5) * 0.12;
-                // crisp dark seawall/waterfront rim along low SF shoreline (z < 14 m)
-                const shore = r < 11000 && zDem < 14.5 ? 0.62 : 1.0;
+                // atmospheric coastal stucco & street block tone; East Bay flats toned softly beneath hills
+                const ebScale = r > 14000 ? 0.68 : 1.0;
+                const blk = (0.72 + 0.54 * vnoise(x / 100, y / 100) * (0.76 + 0.48 * rand())) * ebScale;
+                const tint = (vnoise(x / 220 + 4.1, y / 220 - 1.9) - 0.5) * 0.10;
+                // gentle seawall rim along low SF shoreline without harsh dark step teeth
+                const shore = r < 11000 && zDem < 14.5 ? 0.84 : 1.0;
                 alb = [ALBEDO[m][0] * blk * (1 + tint) * shore, ALBEDO[m][1] * blk * shore, ALBEDO[m][2] * blk * (1 - tint * 0.8) * shore];
               } else if (m === MAT.forest) {
                 // lumpy Monterey cypress / eucalyptus canopy shade (Presidio, GG Park, Angel Island)
@@ -1294,17 +1294,16 @@ export function* panoramaSteps(): Generator<void, Panorama, void> {
     const sodium = g.mat[k] === MAT.port ? 0.55 : r > 15000 ? 0.32 : 0.1;
     const accent = pick >= 0.978;
     const rgb: [number, number, number] =
-      pick < sodium ? [1, 0.58, 0.25]
-      : pick < sodium + 0.38 ? [1, 0.86, 0.68]
-      : pick < 0.86 ? [1, 0.74, 0.48]
-      : pick < 0.978 ? [0.9, 0.94, 1]
-      : pick < 0.992 ? [1, 0.28, 0.16] : [0.56, 0.88, 0.74];
-    // brightness: lognormal with a long tail, so plenty of distinct bright bokeh
-    // discs pop above the warm city glow at dusk and night (cap rare green/red accents
-    // and near-shoreline outliers so no lone Presidio lamp outshines downtown)
-    const nearCap = r < 5500 ? 18 : 95;
-    const tail = Math.min(accent ? 22 : nearCap, Math.exp(2.65 * gauss() - 3.32));
-    lights.push({ pos: [x, y, zl], rgb, cd: (L * 540 / Math.max(lambda, 0.05)) * tail, kind: KIND.city, p1: rand() * 0.55, p2: 0 });
+      pick < sodium ? [1, 0.58, 0.26]
+      : pick < sodium + 0.32 ? [1, 0.91, 0.76]
+      : pick < 0.85 ? [1, 0.74, 0.45]
+      : pick < 0.978 ? [0.94, 0.96, 1]
+      : pick < 0.992 ? [1, 0.36, 0.22] : [0.68, 0.88, 0.78];
+    // brightness: lognormal with a long tail, so lush warm peach/amber/ivory bokeh
+    // discs bloom organically above the city glow at blue hour and night
+    const nearCap = r < 5500 ? 15 : 88;
+    const tail = Math.min(accent ? 16 : nearCap, Math.exp(2.60 * gauss() - 3.22));
+    lights.push({ pos: [x, y, zl], rgb, cd: (L * 590 / Math.max(lambda, 0.05)) * tail, kind: KIND.city, p1: rand() * 0.50, p2: 0 });
   }
 
   // Golden windows: an hour before sunset, west-facing windows up the East
@@ -1354,10 +1353,11 @@ export function* panoramaSteps(): Generator<void, Panorama, void> {
   const alc = ll(37.8262, -122.4222);
   lights.push({ pos: [alc[0], alc[1], 65], rgb: [1, 0.97, 0.9], cd: 60000, kind: KIND.flash, p1: 0.31, p2: 5 });
   // Salesforce Tower's crown & Bay Bridge SAS East Span illuminated white tower
+  // (nestled naturally into the glowing skyline crown, never floating as a lone outlier)
   const sft = ll(37.7898, -122.3969);
-  lights.push({ pos: [sft[0], sft[1], 318], rgb: [0.95, 0.97, 1], cd: 45000, kind: KIND.city, p1: 0.05, p2: 0 });
+  lights.push({ pos: [sft[0], sft[1], 255], rgb: [1, 0.92, 0.80], cd: 10500, kind: KIND.city, p1: 0.10, p2: 0 });
   const sas = ll(37.8168, -122.3465);
-  lights.push({ pos: [sas[0], sas[1], 145], rgb: [0.96, 0.97, 1], cd: 38000, kind: KIND.city, p1: 0.12, p2: 0 });
+  lights.push({ pos: [sas[0], sas[1], 145], rgb: [0.96, 0.97, 1], cd: 13500, kind: KIND.city, p1: 0.14, p2: 0 });
   // Sutro Tower's three red aviation beacons
   for (const off of [-22, 0, 22]) {
     lights.push({ pos: [sutroXY[0] + off, sutroXY[1] + off * 0.4, sutroTop], rgb: [1, 0.08, 0.04], cd: 16000, kind: KIND.beacon, p1: 0.15, p2: 0 });
@@ -1369,14 +1369,23 @@ export function* panoramaSteps(): Generator<void, Panorama, void> {
 export function bridgeLights(): Light[] {
   const out: Light[] = [];
   const rand = rng(2737);
-  // roadway lights: amber luminaires on both kerbs, ~100 ft apart. Their
-  // cutoff shades vary by aim and occlusion from lamp posts and cables, so
-  // some pop out as warmer golden pearls while the rest form a gentle necklace
+  // roadway lights: luminaires along both kerbs, ~100 ft apart. Organic clustered
+  // visibility (cutoff hoods, cable posts, perspective overlap) creates a lyrical
+  // constellation of soft overlapping ivory/warm-peach bokeh pearls along the deck
+  // at dusk and night rather than an evenly spaced mechanical row of beads
   for (let s = BR.south + 20; s < BR.north - 30; s += 34) {
     for (const n of [-10.6, 10.6]) {
       const [x, y] = bridgeXY(s + (n > 0 ? 17 : 0), n);
-      const vary = 0.18 + 1.65 * rand() ** 2.1;
-      out.push({ pos: [x, y, roadway(s) + 9.5], rgb: [1, 0.64, 0.30], cd: 120 * vary, kind: KIND.lamp, p1: rand() * 0.25, p2: 0 });
+      const r1 = rand(), r2 = rand();
+      // organic wave-modulated clustering so pearls form soft overlapping pairs with natural quiet gaps
+      const cluster = 0.5 + 0.5 * Math.sin(s * 0.011 + 0.8) * Math.cos(s * 0.0047 - 0.5);
+      const pearl = r1 > (0.87 - 0.24 * cluster);
+      const vary = pearl ? 1.35 + 1.55 * r2 : 0.14 + 0.34 * r2 * r2;
+      const rgb: [number, number, number] =
+        pearl && r2 > 0.42 ? [0.98, 0.94, 0.88]
+        : pearl ? [1, 0.82, 0.64]
+        : [1, 0.72, 0.44];
+      out.push({ pos: [x, y, roadway(s) + 9.5], rgb, cd: 130 * vary, kind: KIND.lamp, p1: rand() * 0.22, p2: 0 });
     }
   }
   // the tower tops: 360-degree flashing red beacons (since 1980), in step

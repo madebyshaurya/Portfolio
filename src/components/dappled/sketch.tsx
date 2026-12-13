@@ -1,30 +1,31 @@
 "use client";
 
-// Renders and animates the dappled-light botanical graphite study using the
-// shared cotton-paper grain and graphite primitives from src/components/pencil.
-// Layers mount progressively ahead of their drawing start times so initial DOM
-// commit never exceeds 50 ms. Animated imperatively via tight per-stroke reveal
-// masks at 30 fps with zero per-frame React state updates, pauses off-screen or
-// in hidden tabs, strips finished stroke masks as they land, and unmounts once
-// the light develops.
+// Renders and animates the dappled-light botanical pencil study on a Retina 2D
+// canvas sharing the exact cotton-paper tooth and 2B-6B graphite physics from
+// src/components/pencil. Uses a settled + active double-canvas pipeline:
+//   - Completed washes and strokes are committed once onto an offscreen
+//     `settled` canvas with hardware-accelerated `multiply` buildup;
+//   - Each 36 fps animation tick blits `settled` and draws only the handful of
+//     currently-moving tips/washes up to their exact curvature-timed progress;
+//   - Zero SVG DOM mutations, zero per-frame layout reads, pauses off-screen
+//     or in hidden tabs, frees `settled` on completion, and unmounts once the
+//     live light develops.
 
-import { memo, useEffect, useId, useRef, useState, type CSSProperties } from "react";
+import { memo, useEffect, useRef, type CSSProperties } from "react";
 import {
-  LEAD_PRESETS,
-  MASK_SLACK,
-  PaperFilter,
-  StrokeLead,
+  drawGraphiteStroke,
+  drawGraphiteWash,
   evalTiming,
+  getPaperPatterns,
+  handEase,
   paced,
-  type Pt,
 } from "@/components/pencil";
 import type { DappledSketchData } from "./sketch-geometry";
 
-const PAPER_ORIGIN: Pt = { x: 0, y: 0 };
-/** share of the drawing completed before the live light begins developing over it */
+/** share of totalDuration completed before the live light begins developing over it */
 const DEVELOP_GATE = 0.84;
-/** thirty steps a second under the paper filter reads smoothly as a hand drawing it */
-const SKETCH_FPS = 30;
+/** organic botanical drawing rate: silky smooth with very low main-thread cost */
+const SKETCH_FPS = 36;
 const clamp01 = (v: number) => Math.min(1, Math.max(0, v));
 
 export type DappledSketchProps = {
@@ -50,118 +51,174 @@ export const DappledSketch = memo(function DappledSketch({
   className = "",
   style,
 }: DappledSketchProps) {
-  const svgRef = useRef<SVGSVGElement>(null);
-  const uid = useId().replace(/[^a-zA-Z0-9]/g, "");
-
-  // Mount layers in 3 small waves (limbs+branches -> leaves -> clusters+hatching)
-  // well ahead of each layer's drawing start so initial SVG commit stays < 40 ms
-  const totalLayers = sketch.layers.length;
-  const [mountedLayers, setMountedLayers] = useState(() => (drawn ? totalLayers : Math.min(2, totalLayers)));
+  const canvasRef = useRef<HTMLCanvasElement>(null);
 
   const cbRef = useRef({ onReadyToDevelop, onDone });
   useEffect(() => {
     cbRef.current = { onReadyToDevelop, onDone };
   }, [onReadyToDevelop, onDone]);
 
-  const ctrlRef = useRef<{ setActive: (on: boolean) => void; refreshDom: () => void } | null>(null);
+  // preserve fractional drawing progress across responsive resizes
+  const progressRef = useRef({ frac: drawn ? 1 : 0, firedGate: false, firedDone: false });
+  const ctrlRef = useRef<{ setActive: (on: boolean) => void } | null>(null);
   const activeInitRef = useRef(active);
-  const leadStyle = LEAD_PRESETS.sketch;
 
-  // Progressively mount later layers well before each starts so no SVG commit exceeds 50 ms
   useEffect(() => {
-    if (drawn || totalLayers <= 2) return;
-    const timers: number[] = [];
-    for (let next = 3; next <= totalLayers; next++) {
-      timers.push(
-        window.setTimeout(() => setMountedLayers((n) => Math.max(n, next)), 180 + (next - 3) * 140),
-      );
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return;
+
+    const w = sketch.width;
+    const h = sketch.height;
+    const dpr = Math.min(2, Math.max(1, window.devicePixelRatio || 1));
+    const pw = Math.round(w * dpr);
+    const ph = Math.round(h * dpr);
+    if (canvas.width !== pw || canvas.height !== ph) {
+      canvas.width = pw;
+      canvas.height = ph;
     }
-    return () => timers.forEach((t) => window.clearTimeout(t));
-  }, [drawn, totalLayers]);
 
-  // Inform the imperative animator whenever another wave of layers enters the DOM
-  useEffect(() => {
-    ctrlRef.current?.refreshDom();
-  }, [mountedLayers]);
+    const patterns = getPaperPatterns(ctx, sketch.ink);
+    if (!patterns) return;
 
-  useEffect(() => {
-    const svg = svgRef.current;
-    if (!svg) return;
+    const { strokes, washes } = sketch;
+
+    const drawAllInstant = () => {
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.globalCompositeOperation = "source-over";
+      ctx.globalAlpha = 1;
+      ctx.fillStyle = "#ffffff";
+      ctx.fillRect(0, 0, pw, ph);
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.globalCompositeOperation = "multiply";
+      for (let i = 0; i < washes.length; i++) {
+        drawGraphiteWash(ctx, washes[i].wash, patterns, 1);
+      }
+      for (let i = 0; i < strokes.length; i++) {
+        drawGraphiteStroke(ctx, strokes[i].stroke, patterns, { progress: 1 });
+      }
+      ctx.globalAlpha = 1;
+    };
 
     const reduce = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-    if (drawn || reduce) {
-      svg.querySelectorAll<SVGGElement>("g[data-sg]").forEach((g) => {
-        g.style.display = "";
-        g.removeAttribute("mask");
-      });
-      svg.querySelectorAll<SVGPathElement>("mask path[data-step]").forEach((el) => {
-        el.removeAttribute("stroke-dasharray");
-        el.removeAttribute("stroke-opacity");
-      });
-      cbRef.current.onReadyToDevelop?.();
-      cbRef.current.onDone?.();
+    const prog = progressRef.current;
+
+    if (drawn || reduce || prog.frac >= 1) {
+      prog.frac = 1;
+      drawAllInstant();
+      if (!prog.firedGate) {
+        prog.firedGate = true;
+        cbRef.current.onReadyToDevelop?.();
+      }
+      if (!prog.firedDone) {
+        prog.firedDone = true;
+        cbRef.current.onDone?.();
+      }
       ctrlRef.current = null;
       return;
     }
 
-    type Slot = {
-      key: string;
-      item: DappledSketchData["layers"][number]["items"][number];
-      path: SVGPathElement | null;
-      group: SVGGElement | null;
-      shown: boolean;
-      done: boolean;
-    };
-    const slots: Slot[] = [];
-    const byKey = new Map<string, Slot>();
-    sketch.layers.forEach((layer, li) => {
-      layer.items.forEach((item, si) => {
-        const key = `${li}_${si}`;
-        const slot: Slot = { key, item, path: null, group: null, shown: false, done: false };
-        slots.push(slot);
-        byKey.set(key, slot);
-      });
-    });
+    const settled = document.createElement("canvas");
+    settled.width = pw;
+    settled.height = ph;
+    const sctx = settled.getContext("2d");
+    if (!sctx) {
+      drawAllInstant();
+      return;
+    }
+    const sPatterns = getPaperPatterns(sctx, sketch.ink);
+    if (!sPatterns) {
+      settled.width = 0;
+      settled.height = 0;
+      drawAllInstant();
+      return;
+    }
 
-    const bindDom = () => {
-      svg.querySelectorAll<SVGPathElement>("mask path[data-step]").forEach((el) => {
-        const key = el.dataset.step;
-        if (!key) return;
-        const slot = byKey.get(key);
-        if (!slot || slot.path === el) return;
-        slot.path = el;
-        if (slot.done) {
-          el.removeAttribute("stroke-dasharray");
-          el.removeAttribute("stroke-opacity");
-        } else {
-          el.setAttribute("stroke-dasharray", "0 2");
-          el.setAttribute("stroke-opacity", "0");
-        }
-      });
-      svg.querySelectorAll<SVGGElement>("g[data-sg]").forEach((g) => {
-        const key = g.dataset.sg;
-        if (!key) return;
-        const slot = byKey.get(key);
-        if (!slot || slot.group === g) return;
-        slot.group = g;
-        if (slot.done) {
-          g.style.display = "";
-          g.removeAttribute("mask");
-        } else if (!slot.shown) {
-          g.setAttribute("mask", `url(#${uid}m${key})`);
-          g.style.display = "none";
-        }
-      });
-    };
-    bindDom();
+    // prime settled canvas white so parent mix-blend-mode: multiply preserves the warm hour-tinted paper
+    sctx.setTransform(1, 0, 0, 1, 0, 0);
+    sctx.globalCompositeOperation = "source-over";
+    sctx.globalAlpha = 1;
+    sctx.fillStyle = "#ffffff";
+    sctx.fillRect(0, 0, pw, ph);
+    sctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    sctx.globalCompositeOperation = "multiply";
 
-    let elapsed = 0;
+    const settledStrokes = new Uint8Array(strokes.length);
+    const settledWashes = new Uint8Array(washes.length);
+    const totalDur = Math.max(sketch.totalDuration, 1);
+    let elapsed = prog.frac * totalDur;
     let lastNow = 0;
     let stop: (() => void) | null = null;
     let finished = false;
     let stopped = false;
-    let firedGate = false;
     let isActive = activeInitRef.current;
+
+    const renderAt = (ms: number): boolean => {
+      let busy = false;
+      const activeWashes: number[] = [];
+      const activeStrokes: number[] = [];
+
+      for (let i = 0; i < washes.length; i++) {
+        if (settledWashes[i]) continue;
+        const { wash, step } = washes[i];
+        if (ms < step.at) {
+          busy = true;
+          continue;
+        }
+        const u = clamp01((ms - step.at) / Math.max(step.dur, 1));
+        if (u >= 1) {
+          settledWashes[i] = 1;
+          drawGraphiteWash(sctx, wash, sPatterns, 1);
+        } else {
+          busy = true;
+          activeWashes.push(i);
+        }
+      }
+
+      for (let i = 0; i < strokes.length; i++) {
+        if (settledStrokes[i]) continue;
+        const { stroke, step } = strokes[i];
+        if (ms < step.at) {
+          busy = true;
+          continue;
+        }
+        const u = clamp01((ms - step.at) / Math.max(step.dur, 1));
+        if (u >= 1) {
+          settledStrokes[i] = 1;
+          drawGraphiteStroke(sctx, stroke, sPatterns, { progress: 1 });
+        } else {
+          busy = true;
+          activeStrokes.push(i);
+        }
+      }
+
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.globalCompositeOperation = "source-over";
+      ctx.globalAlpha = 1;
+      ctx.drawImage(settled, 0, 0);
+
+      if (activeWashes.length || activeStrokes.length) {
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        ctx.globalCompositeOperation = "multiply";
+        for (let k = 0; k < activeWashes.length; k++) {
+          const { wash, step } = washes[activeWashes[k]];
+          const u = clamp01((ms - step.at) / Math.max(step.dur, 1));
+          drawGraphiteWash(ctx, wash, patterns, handEase(u));
+        }
+        for (let k = 0; k < activeStrokes.length; k++) {
+          const { stroke, step } = strokes[activeStrokes[k]];
+          const u = clamp01((ms - step.at) / Math.max(step.dur, 1));
+          const p = evalTiming(stroke.timing, u);
+          drawGraphiteStroke(ctx, stroke, patterns, { progress: p });
+        }
+        ctx.globalAlpha = 1;
+      }
+
+      return busy;
+    };
+
+    renderAt(elapsed);
 
     const stopRun = () => {
       stop?.();
@@ -176,57 +233,30 @@ export const DappledSketch = memo(function DappledSketch({
       const dt = lastNow ? Math.min(64, Math.max(0, now - lastNow)) : 0;
       lastNow = now;
       elapsed += dt;
+      const frac = clamp01(elapsed / totalDur);
+      prog.frac = frac;
 
-      let busy = false;
-      for (let i = 0; i < slots.length; i++) {
-        const slot = slots[i];
-        if (slot.done) continue;
-        const step = slot.item.step;
-        if (elapsed < step.at) {
-          busy = true;
-          continue;
-        }
-        const path = slot.path;
-        const group = slot.group;
-        if (!path || !group) {
-          busy = true;
-          continue;
-        }
-        const u = clamp01((elapsed - step.at) / Math.max(step.dur, 1));
-        if (u < 1) {
-          busy = true;
-          if (!slot.shown) {
-            slot.shown = true;
-            group.style.display = "";
-            path.removeAttribute("stroke-opacity");
-          }
-          const k = evalTiming(slot.item.stroke.timing, u);
-          path.setAttribute("stroke-dasharray", `${k} 2`);
-        } else {
-          slot.done = true;
-          if (!slot.shown) {
-            slot.shown = true;
-            group.style.display = "";
-          }
-          group.removeAttribute("mask");
-          path.removeAttribute("stroke-opacity");
-          path.removeAttribute("stroke-dasharray");
-        }
-      }
+      const busy = renderAt(elapsed);
 
-      if (!firedGate && elapsed / Math.max(sketch.totalDuration, 1) >= DEVELOP_GATE) {
-        firedGate = true;
+      if (!prog.firedGate && frac >= DEVELOP_GATE) {
+        prog.firedGate = true;
         cbRef.current.onReadyToDevelop?.();
       }
 
       if (!busy) {
         finished = true;
+        prog.frac = 1;
         stop = null;
-        if (!firedGate) {
-          firedGate = true;
+        if (!prog.firedGate) {
+          prog.firedGate = true;
           cbRef.current.onReadyToDevelop?.();
         }
-        cbRef.current.onDone?.();
+        if (!prog.firedDone) {
+          prog.firedDone = true;
+          cbRef.current.onDone?.();
+        }
+        settled.width = 0;
+        settled.height = 0;
         return false;
       }
       return true;
@@ -249,7 +279,6 @@ export const DappledSketch = memo(function DappledSketch({
         isActive = on;
         syncRun();
       },
-      refreshDom: bindDom,
     };
 
     document.addEventListener("visibilitychange", syncRun);
@@ -260,120 +289,22 @@ export const DappledSketch = memo(function DappledSketch({
       ctrlRef.current = null;
       stopRun();
       document.removeEventListener("visibilitychange", syncRun);
+      settled.width = 0;
+      settled.height = 0;
     };
-  }, [sketch, drawn, uid]);
+  }, [sketch, drawn]);
 
   useEffect(() => {
     activeInitRef.current = active;
     ctrlRef.current?.setActive(active);
   }, [active]);
 
-  const hidden = !drawn;
-  const w = sketch.width;
-  const h = sketch.height;
-  const visibleLayers = drawn ? sketch.layers : sketch.layers.slice(0, mountedLayers);
-
   return (
-    <svg
-      ref={svgRef}
+    <canvas
+      ref={canvasRef}
       aria-hidden
-      focusable="false"
-      viewBox={`0 0 ${w} ${h}`}
-      preserveAspectRatio="none"
       className={`pointer-events-none absolute inset-0 h-full w-full ${className}`}
-      style={{ mixBlendMode: "multiply", ...style }}
-    >
-      <defs>
-        {visibleLayers.map((layer, li) => (
-          <LayerDefs key={layer.id} layer={layer} li={li} uid={uid} ink={sketch.ink} hidden={hidden} />
-        ))}
-      </defs>
-
-      {visibleLayers.map((layer, li) => (
-        <LayerGroup key={layer.id} layer={layer} li={li} uid={uid} ink={sketch.ink} leadStyle={leadStyle} hidden={hidden} />
-      ))}
-    </svg>
-  );
-});
-
-const LayerDefs = memo(function LayerDefs({
-  layer,
-  li,
-  uid,
-  ink,
-  hidden,
-}: {
-  layer: DappledSketchData["layers"][number];
-  li: number;
-  uid: string;
-  ink: string;
-  hidden: boolean;
-}) {
-  return (
-    <>
-      <PaperFilter
-        id={`${uid}${layer.id}`}
-        box={layer.box}
-        preset="sketch"
-        tooth={layer.tooth}
-        ink={ink}
-        paperOrigin={PAPER_ORIGIN}
-      />
-      {layer.items.map((item, si) => (
-        <mask
-          key={si}
-          id={`${uid}m${li}_${si}`}
-          maskUnits="userSpaceOnUse"
-          x={item.box.x}
-          y={item.box.y}
-          width={item.box.w}
-          height={item.box.h}
-        >
-          <path
-            data-step={`${li}_${si}`}
-            d={item.stroke.spine}
-            fill="none"
-            stroke="#fff"
-            strokeWidth={item.stroke.width + MASK_SLACK}
-            strokeLinecap="round"
-            strokeLinejoin="round"
-            pathLength={1}
-            strokeDasharray={hidden ? "0 2" : undefined}
-            strokeOpacity={hidden ? 0 : undefined}
-          />
-        </mask>
-      ))}
-    </>
-  );
-});
-
-const LayerGroup = memo(function LayerGroup({
-  layer,
-  li,
-  uid,
-  ink,
-  leadStyle,
-  hidden,
-}: {
-  layer: DappledSketchData["layers"][number];
-  li: number;
-  uid: string;
-  ink: string;
-  leadStyle: (typeof LEAD_PRESETS)["sketch"];
-  hidden: boolean;
-}) {
-  return (
-    <g filter={`url(#${uid}${layer.id})`} fill={ink} style={{ mixBlendMode: "multiply" }}>
-      {layer.items.map((item, si) => (
-        <g
-          key={si}
-          data-sg={`${li}_${si}`}
-          mask={hidden ? `url(#${uid}m${li}_${si})` : undefined}
-          style={hidden ? { display: "none" } : undefined}
-        >
-          <StrokeLead stroke={item.stroke} style={leadStyle} />
-        </g>
-      ))}
-    </g>
+      style={{ display: "block", ...style }}
+    />
   );
 });

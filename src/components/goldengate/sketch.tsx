@@ -42,6 +42,8 @@ export type GoldenGateSketchProps = {
   drawn?: boolean;
   /** animate only while visible in viewport */
   active?: boolean;
+  /** true while the live photograph is developing over the sketch; inferred automatically from host data-phase / opacity */
+  developing?: boolean;
   /** visit-stable seed so resizes keep the same hand character */
   seed: number;
   /** called once when the sketch reaches ~78% drawn (safe to begin developing the photo) */
@@ -52,6 +54,8 @@ export type GoldenGateSketchProps = {
   style?: CSSProperties;
 };
 
+const DEVELOP_BLUR_TRANSITION = "filter 1050ms cubic-bezier(0.25, 0.1, 0.25, 1)";
+
 type FlatStroke = { stroke: Stroke; step: StrokeTiming };
 
 export function GoldenGateSketch({
@@ -59,6 +63,7 @@ export function GoldenGateSketch({
   height,
   drawn = false,
   active = true,
+  developing,
   seed,
   onReadyToDevelop,
   onDone,
@@ -66,6 +71,8 @@ export function GoldenGateSketch({
   style,
 }: GoldenGateSketchProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
+  const [hostPhase, setHostPhase] = useState<string | null>(null);
+  const [reduced, setReduced] = useState(false);
 
   // keep latest callbacks without restarting animation
   const cbRef = useRef({ onReadyToDevelop, onDone });
@@ -103,10 +110,27 @@ export function GoldenGateSketch({
     ro.observe(canvas);
     const onOrient = () => syncBox(true);
     window.addEventListener("orientationchange", onOrient);
+
+    // observe parent [data-phase] so the sketch stays razor-crisp while drawing and melts softly while developing
+    const host = canvas.closest<HTMLElement>("[data-phase]");
+    let mo: MutationObserver | null = null;
+    if (host) {
+      setHostPhase(host.getAttribute("data-phase"));
+      mo = new MutationObserver(() => setHostPhase(host.getAttribute("data-phase")));
+      mo.observe(host, { attributes: true, attributeFilter: ["data-phase"] });
+    }
+
+    const mq = window.matchMedia("(prefers-reduced-motion: reduce)");
+    setReduced(mq.matches);
+    const onMotion = () => setReduced(mq.matches);
+    mq.addEventListener("change", onMotion);
+
     return () => {
       window.clearTimeout(timer);
       ro.disconnect();
+      mo?.disconnect();
       window.removeEventListener("orientationchange", onOrient);
+      mq.removeEventListener("change", onMotion);
     };
   }, []);
 
@@ -355,12 +379,48 @@ export function GoldenGateSketch({
     ctrlRef.current?.setActive(active);
   }, [active]);
 
+  const isDeveloped = hostPhase === "developed";
+  const isDeveloping = !isDeveloped && (developing ?? (hostPhase === "developing" || style?.opacity === 0));
+
+  // if a caller ever keeps the sketch mounted past `developed`, release its backing store cleanly
+  useEffect(() => {
+    if (!isDeveloped) return;
+    const canvas = canvasRef.current;
+    if (canvas) {
+      canvas.width = 0;
+      canvas.height = 0;
+    }
+  }, [isDeveloped]);
+
+  // release GPU backing buffer cleanly on unmount
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    return () => {
+      if (canvas) {
+        canvas.width = 0;
+        canvas.height = 0;
+      }
+    };
+  }, []);
+
+  if (isDeveloped) return null;
+
+  const mergedTransition = style?.transition
+    ? `${style.transition}, ${DEVELOP_BLUR_TRANSITION}`
+    : DEVELOP_BLUR_TRANSITION;
+  const softFilter = isDeveloping && !reduced ? "blur(1.4px)" : "none";
+
   return (
     <canvas
       ref={canvasRef}
       aria-hidden
       className={`pointer-events-none absolute inset-0 h-full w-full ${className}`}
-      style={{ display: "block", ...style }}
+      style={{
+        display: "block",
+        ...style,
+        filter: style?.filter ?? softFilter,
+        transition: reduced ? style?.transition : mergedTransition,
+      }}
     />
   );
 }

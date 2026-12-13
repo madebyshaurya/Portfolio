@@ -120,22 +120,27 @@ export function Colophon({ picture }: { picture: "light" | "bridge" }) {
         aria-describedby={open ? id : undefined}
         aria-label="How this page is made"
         data-chalk={chalk || undefined}
+        data-open={open || undefined}
         onClick={() => setOpen((o) => !o)}
         onFocus={() => {
           setStrokes((s) => s ?? makeHand());
           setDraw(true);
         }}
         // two rings, dark inside light, so focus shows on paper, on the light and on a night sky alike
-        className="grid size-11 cursor-pointer place-items-center rounded-full transition-transform duration-200 ease-out hover:scale-[1.06] active:scale-[0.95] focus-visible:shadow-[0_0_0_4px_rgb(255_255_255/0.88)] focus-visible:outline-2 focus-visible:outline-offset-0 focus-visible:outline-zinc-900"
+        className={`grid size-11 cursor-pointer place-items-center rounded-full transition-transform duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] motion-safe:active:scale-[0.95] focus-visible:shadow-[0_0_0_4px_rgb(255_255_255/0.88)] focus-visible:outline-2 focus-visible:outline-offset-0 focus-visible:outline-zinc-900 ${
+          open ? "" : "motion-safe:hover:scale-[1.06]"
+        }`}
       >
-        <Glyph strokes={strokes} draw={draw} chalk={chalk} />
+        <Glyph strokes={strokes} draw={draw} chalk={chalk} open={open} />
       </button>
       <div
         id={id}
         role="note"
         inert={!open}
-        className={`absolute bottom-full right-0 mb-2 w-max max-w-[min(20rem,calc(100vw-2.5rem))] origin-bottom-right rounded-lg bg-white px-3 py-2 text-[13px] leading-5 text-zinc-700 shadow-[0_0_0_1px_rgb(24_24_27/0.07),0_8px_24px_-8px_rgb(24_24_27/0.22)] transition-[opacity,transform] duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] ${
-          open ? "translate-y-0 scale-100 opacity-100" : "pointer-events-none translate-y-1 scale-[0.97] opacity-0"
+        className={`absolute bottom-full right-0 mb-2 w-max max-w-[min(20rem,calc(100vw-2.5rem))] origin-bottom-right rounded-lg bg-white/95 px-3 py-2 text-[13px] leading-5 text-zinc-700 shadow-[0_0_0_1px_rgb(24_24_27/0.08),0_10px_28px_-10px_rgb(24_24_27/0.24)] transition-[opacity,transform,filter] duration-[220ms] ease-[cubic-bezier(0.22,1,0.36,1)] ${
+          open
+            ? "translate-y-0 scale-100 opacity-100 blur-0 backdrop-blur-md"
+            : "pointer-events-none translate-y-1 scale-[0.94] opacity-0 blur-[2px]"
         }`}
       >
         {NOTE}
@@ -163,12 +168,17 @@ const CUSHION_BLUR = { overflow: "visible" as const, filter: "blur(2.2px)" };
  * stays separate from PencilStrokes so the animated SVG masks never sit under
  * a CSS filter (which can stall mask repaints in Chromium).
  */
-function Glyph({ strokes, draw, chalk }: { strokes: Stroke[] | null; draw: boolean; chalk: boolean }) {
+function Glyph({ strokes, draw, chalk, open }: { strokes: Stroke[] | null; draw: boolean; chalk: boolean; open: boolean }) {
   const [done, setDone] = useState(false);
   const layer = (on: boolean) =>
     `pointer-events-none absolute inset-0 size-full transition-opacity duration-[1400ms] ease-in-out ${on ? "opacity-100" : "opacity-0"}`;
   return (
-    <span aria-hidden className="relative block h-[44px] w-[35px]">
+    <span
+      aria-hidden
+      className={`relative block h-[44px] w-[35px] transition-transform duration-[220ms] ease-[cubic-bezier(0.22,1,0.36,1)] ${
+        open ? "motion-safe:-rotate-6 motion-safe:scale-[1.06]" : ""
+      }`}
+    >
       {strokes && (
         <>
           <span className={`pointer-events-none absolute inset-0 size-full transition-opacity duration-500 ease-out ${done ? "opacity-100" : "opacity-0"}`}>

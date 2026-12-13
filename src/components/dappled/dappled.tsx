@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
-import { freshSeed, getPaperTextureUrl } from "@/components/pencil";
+import { freshSeed, getPaperHeightField } from "@/components/pencil";
 import { getCanopyAsync, type Canopy } from "./canopy";
 import type { Scene, SceneOptions } from "./scene";
 import { DappledSketch } from "./sketch";
@@ -275,10 +275,10 @@ export function Dappled({ tone = "paper", className = "", children }: DappledPro
       const sceneModP = import("./scene").catch(() => null);
 
       if (!still) {
-        // warm cotton-paper texture in its own slice so it never stacks onto geometry build
+        // warm cotton-paper heightfield in its own slice so it never stacks onto geometry build
         await yieldTask();
         if (disposed) return;
-        getPaperTextureUrl();
+        getPaperHeightField();
       }
 
       const canopy = await canopyP;
@@ -336,7 +336,64 @@ export function Dappled({ tone = "paper", className = "", children }: DappledPro
     );
     seen.observe(root);
 
+    // tactile pointer breeze: gentle directional impulse on move and soft radial gust on click,
+    // disabled under prefers-reduced-motion; caches box rect so pointermove never forces layout
+    let boxRect: DOMRect | null = null;
+    let lastPx = 0;
+    let lastPy = 0;
+    let lastPt = 0;
+    const refreshBoxRect = () => {
+      boxRect = root.getBoundingClientRect();
+    };
+    const onPointerEnter = (e: PointerEvent) => {
+      refreshBoxRect();
+      lastPx = e.clientX;
+      lastPy = e.clientY;
+      lastPt = performance.now();
+    };
+    const onPointerMove = (e: PointerEvent) => {
+      if (still || !scene || !inView || !gates.developing) return;
+      if (!boxRect || boxRect.width < 2 || boxRect.height < 2) refreshBoxRect();
+      const rect = boxRect!;
+      if (rect.width < 2 || rect.height < 2) return;
+      const now = performance.now();
+      const dt = now - lastPt;
+      if (dt < 24) return;
+      const dx = e.clientX - lastPx;
+      const dy = e.clientY - lastPy;
+      lastPx = e.clientX;
+      lastPy = e.clientY;
+      lastPt = now;
+      if (dt > 240) return;
+      const nx = (e.clientX - rect.left) / rect.width - 0.5;
+      const ny = (e.clientY - rect.top) / rect.height - 0.5;
+      const sec = Math.max(0.024, dt / 1000);
+      const vx = (dx / rect.width) / sec * 0.65;
+      const vy = (dy / rect.height) / sec * 0.65;
+      if (Math.hypot(vx, vy) > 0.03) scene.gust(nx, ny, vx, vy);
+    };
+    const onPointerDown = (e: PointerEvent) => {
+      if (still || !scene || !inView || !gates.developing) return;
+      if ((e.target as HTMLElement | null)?.closest("button,a,[role='note']")) return;
+      refreshBoxRect();
+      const rect = boxRect!;
+      if (rect.width < 2 || rect.height < 2) return;
+      const nx = (e.clientX - rect.left) / rect.width - 0.5;
+      const ny = (e.clientY - rect.top) / rect.height - 0.5;
+      lastPx = e.clientX;
+      lastPy = e.clientY;
+      lastPt = performance.now();
+      scene.gust(nx, ny, 0, 0, 0.72);
+    };
+
+    if (!still) {
+      root.addEventListener("pointerenter", onPointerEnter, { passive: true });
+      root.addEventListener("pointermove", onPointerMove, { passive: true });
+      root.addEventListener("pointerdown", onPointerDown, { passive: true });
+    }
+
     const resized = new ResizeObserver(([e]) => {
+      boxRect = null;
       const rw = Math.round(e.contentRect.width);
       const rh = Math.round(e.contentRect.height);
       scene?.resize(e.contentRect.width, e.contentRect.height);
@@ -367,6 +424,11 @@ export function Dappled({ tone = "paper", className = "", children }: DappledPro
       seen.disconnect();
       resized.disconnect();
       document.removeEventListener("visibilitychange", sync);
+      if (!still) {
+        root.removeEventListener("pointerenter", onPointerEnter);
+        root.removeEventListener("pointermove", onPointerMove);
+        root.removeEventListener("pointerdown", onPointerDown);
+      }
       canvas.removeEventListener("webglcontextrestored", onRestored);
       canvas.removeEventListener("webglcontextlost", onLost);
       if (scene) {
@@ -388,7 +450,7 @@ export function Dappled({ tone = "paper", className = "", children }: DappledPro
       data-phase={phase}
       // the inline script below sets --dp-lit/--dp-shade before hydration
       suppressHydrationWarning
-      className={`relative isolate overflow-hidden ${className}`}
+      className={`relative isolate cursor-default overflow-hidden ${className}`}
       style={ROOT_STYLE[tone]}
     >
       <noscript>
@@ -457,7 +519,7 @@ const SCRIPT = { paper: fallbackScript("paper"), garden: fallbackScript("garden"
 
 // a December early afternoon, for the instant before the inline script runs (or with JS off)
 const DEFAULT = {
-  paper: { lit: "#e5dfd0", shade: "#515859" },
+  paper: { lit: "#e9e2d2", shade: "#4d565e" },
   garden: { lit: "#e1e3ce", shade: "#517054" },
 };
 

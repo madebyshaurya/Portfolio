@@ -1,28 +1,33 @@
-// Botanical graphite shadow study of the exact canopy in canopy.ts, projected
-// onto the wall along the exact sun, glass-reflection or street-lamp geometry
-// used by scene.ts. Built asynchronously in short slices from the shared cached
-// Canopy so the sketch aligns with the live WebGL shadows with zero >50 ms tasks.
+// Museum-grade botanical graphite shadow study of the exact canopy in canopy.ts,
+// projected onto the wall along the exact sun, glass-reflection or street-lamp
+// geometry used by scene.ts. Built asynchronously in short slices from the
+// shared cached Canopy with `withGeom: true, paths: false` for the Retina 2D
+// canvas graphite renderer (`sketch.tsx`), keeping every slice well under 50 ms.
 //
-// Drawn in natural artist's order (~2.1 s total), with physical penumbra contrast
-// matching scene.ts TWIG_FS so crisp near wood reads dark while distant blurred
-// limbs soften into atmospheric graphite washes:
-//   0. limbs:    sculptural primary boughs (solid tapered graphite body + shadow edge)
-//   1. branches: tapering secondary/tertiary branches and crisp leaf-bearing twigs
-//   2. leaves:   curated foreground maple/linden/locust silhouettes + palmate veins & tone
-//   3. clusters: soft curved mid-depth leaf arcs and out-of-focus background bough washes
-//   4. hatching: short clustered directional graphite shading inside dense shadow masses
+// Strict connected-tree invariant (zero floating leaves):
+// Every drawn leaf (foreground or mid-depth) walks `leafParentTwig -> twigParent`
+// back to the entering bough / frame edge, guaranteeing its exact curved petiole,
+// leafy shoot, tertiary, secondary, and primary limb chain are continuously drawn.
+// Every side-of-pencil graphite wash is clipped strictly inside real botanical
+// silhouettes (maple leaf blades and tapered limbs), never arbitrary floating shapes.
+//
+// Drawn in natural botanical artist's order (~2.15 s total):
+//   1. Entering main limbs & sweeping branches            (0.00 - 0.65 s)
+//   2. Forking twigs, leafy shoots & curved petioles      (0.34 - 1.08 s)
+//   3. Foreground maple leaves + veins & mid-depth leaves (0.64 - 1.66 s)
+//   4. Velvety cotton-paper inner-leaf & cluster shading  (1.18 - 2.10 s)
 
 import {
   freshSeed,
   rng,
   strokeFromPoints,
-  unionBox,
-  type Box,
+  type GraphiteWash,
   type Point,
+  type Pt,
   type Stroke,
   type StrokeTiming,
 } from "@/components/pencil";
-import { STRIDE, TILE, xformPoint, type Canopy } from "./canopy";
+import { mapleRadius, SINUS_V, STRIDE, TILE, xformPoint, type Canopy } from "./canopy";
 import { LAMP, lampPos, lightAt, type Light, type Tone, type Vec3 } from "./sky";
 
 /** matches scene.ts wall view framing */
@@ -33,27 +38,21 @@ const VIEW_MAX = 2.1;
 /** calm wind pose matching scene.ts's initial/still frame so handoff has zero jump */
 export const SKETCH_POSE_TIME = 4.0;
 
-/** gentler paper tooth for distant washes, clusters and tonal hatching */
-const SOFT_TOOTH = [0.58, 1.18, 0.42] as const;
-
 export type DappledSketchStroke = {
   stroke: Stroke;
   step: StrokeTiming;
-  /** tight padded bounding box in SVG user space for fast per-stroke reveal masks */
-  box: Box;
 };
 
-export type DappledSketchLayer = {
-  id: string;
-  box: Box;
-  items: DappledSketchStroke[];
-  tooth?: readonly [number, number, number];
+export type DappledSketchWash = {
+  wash: GraphiteWash;
+  step: StrokeTiming;
 };
 
 export type DappledSketchData = {
   width: number;
   height: number;
-  layers: DappledSketchLayer[];
+  strokes: DappledSketchStroke[];
+  washes: DappledSketchWash[];
   totalDuration: number;
   phase: Light["phase"];
   /** deeper charcoal-graphite at night/twilight so lines read clearly on dim warm paper */
@@ -78,7 +77,7 @@ const norm3 = (a: Vec3): Vec3 => {
 const yieldTask = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
 
 // ---------------------------------------------------------------------------
-// Exact mirror of scene.ts WIND_GLSL so the sketch matches u_time = 4.0
+// Exact mirror of scene.ts WIND_NOISE_GLSL / DISPLACE_GLSL at u_time = 4.0
 
 function h11(p: number): number {
   let x = fract(p * 0.1031);
@@ -161,132 +160,104 @@ function displace(
 
 // ---------------------------------------------------------------------------
 // Precomputed canonical leaf outlines in tile space: cx in [-0.5, 0.5], cy in [0, 1]
-// Exact formulas matching canopy.ts maple(), linden(), locust()
+// Exact formulas matching canopy.ts mapleRadius() and linden() anchored at SINUS_V
 
 type TilePt = { cx: number; cy: number; p: number };
 
-function mapleRadius(th: number, variant: number): number {
-  const lobes =
-    variant === 0
-      ? [
-          { a: 0, l: 1.0, w: 0.64 },
-          { a: 1.02, l: 0.95, w: 0.62 },
-          { a: -1.02, l: 0.95, w: 0.62 },
-          { a: 2.08, l: 0.5, w: 0.5 },
-          { a: -2.08, l: 0.5, w: 0.5 },
-        ]
-      : [
-          { a: 0.04, l: 0.96, w: 0.62 },
-          { a: 1.0, l: 1.0, w: 0.64 },
-          { a: -1.06, l: 0.9, w: 0.6 },
-          { a: 2.1, l: 0.46, w: 0.5 },
-          { a: -2.04, l: 0.54, w: 0.5 },
-        ];
-  const wrap = (d: number) => {
-    const ad = Math.abs(d);
-    return ad > Math.PI ? Math.PI * 2 - ad : ad;
-  };
-  const K = 14;
-  let acc = 0;
-  for (const lb of lobes) {
-    const u = wrap(th - lb.a) / lb.w;
-    let v = Math.pow(Math.max(0, 1 - u * u), 0.55) * lb.l;
-    v += 0.16 * lb.l * Math.pow(Math.max(0, 1 - u / 0.16), 1.4);
-    if (lb.l > 0.8) {
-      for (const tu of [0.5, -0.5, 0.78, -0.78]) {
-        const d = Math.abs(u - tu);
-        v += (Math.abs(tu) > 0.6 ? 0.07 : 0.1) * lb.l * Math.pow(Math.max(0, 1 - d / 0.09), 1.3);
-      }
-    }
-    acc += Math.exp(v * K);
-  }
-  acc += Math.exp(0.12 * K);
-  return (Math.log(acc) / K) * 118;
+const SINUS_PX = Math.round(SINUS_V * 256);
+
+function mapleVariantOf(tile: number): number {
+  if (tile === TILE.maple2) return 1;
+  if (tile === TILE.maple3) return 2;
+  if (tile === TILE.maple4) return 3;
+  return 0;
 }
 
-/** smooth, organic 42-point botanical contour for crisp foreground Norway maple leaves */
+/** silky 64-point organic botanical contour starting & closing smoothly at the blade sinus */
 function buildMapleFull(variant: number): TilePt[] {
-  const shift = variant === 1 ? 0.03 : 0;
-  const pts: TilePt[] = [
-    { cx: 0, cy: 0.0, p: 0.58 },
-    { cx: 0.008, cy: 0.19, p: 0.7 },
-    { cx: 0, cy: 96 / 256, p: 0.78 },
-  ];
-  // dense uniform angular sampling + exact lobe peaks so sinuses curve organically and points stay crisp
-  const N = 42;
+  const pts: TilePt[] = [];
+  const N = 64;
   for (let i = 0; i <= N; i++) {
-    const th = clamp(-Math.PI + (i / N) * Math.PI * 2 + shift, -Math.PI, Math.PI);
+    const th = -Math.PI + (i / N) * Math.PI * 2;
     const rr = mapleRadius(th, variant);
     const cx = (Math.sin(th) * rr) / 256;
-    const cy = (96 + Math.cos(th) * rr) / 256;
-    const tipBoost = rr > 102 ? 0.94 : rr > 76 ? 0.82 : 0.62;
+    const cy = (SINUS_PX + Math.cos(th) * rr) / 256;
+    const tipBoost = rr > 108 ? 0.94 : rr > 78 ? 0.80 : 0.58;
     pts.push({ cx, cy, p: tipBoost });
   }
   return pts;
 }
 
-/** soft, open, curved partial-crown contour for mid-depth blurred maple leaves (never a geometric star) */
-function buildMapleGesture(variant: number): TilePt[] {
-  const shift = variant === 1 ? 0.03 : 0;
+/** softer 44-point organic maple silhouette for mid-depth overlapping leaves */
+function buildMapleSoft(variant: number): TilePt[] {
   const pts: TilePt[] = [];
-  // sweep across the three upper lobes only (~60% of perimeter), letting edges trail off softly
-  const N = 22;
-  const a0 = -1.72;
-  const a1 = 1.72;
+  const N = 44;
+  const a0 = -2.75;
+  const a1 = 2.75;
   for (let i = 0; i <= N; i++) {
     const q = i / N;
-    const th = a0 + q * (a1 - a0) + shift;
+    const th = a0 + q * (a1 - a0);
     const rr = mapleRadius(th, variant);
     const env = Math.sin(Math.PI * q);
     pts.push({
       cx: (Math.sin(th) * rr) / 256,
-      cy: (96 + Math.cos(th) * rr) / 256,
-      p: 0.44 + 0.44 * env,
+      cy: (SINUS_PX + Math.cos(th) * rr) / 256,
+      p: 0.44 + 0.42 * env,
     });
   }
   return pts;
 }
 
 function buildLindenContour(detailed: boolean): TilePt[] {
-  const n = detailed ? 24 : 14;
-  const pts: TilePt[] = detailed ? [{ cx: 0, cy: 0, p: 0.6 }, { cx: 0, cy: 92 / 256, p: 0.72 }] : [];
-  const a0 = detailed ? -Math.PI : -2.1;
-  const a1 = detailed ? Math.PI : 2.1;
+  const n = detailed ? 32 : 22;
+  const pts: TilePt[] = [];
+  const a0 = detailed ? -Math.PI : -2.6;
+  const a1 = detailed ? Math.PI : 2.6;
   for (let i = 0; i <= n; i++) {
     const th = a0 + (i / n) * (a1 - a0);
     const c = 0.5 * (1 + Math.cos(th));
-    let rr = 96 * (0.16 + 0.9 * Math.pow(c, 0.85));
-    rr += 96 * 0.2 * Math.pow(Math.max(0, 1 - Math.abs(th) / 0.3), 2.5);
+    let rr = 104 * (0.16 + 0.9 * Math.pow(c, 0.85));
+    rr += 104 * 0.2 * Math.pow(Math.max(0, 1 - Math.abs(th) / 0.3), 2.5);
     pts.push({
       cx: (Math.sin(th) * rr) / 256,
-      cy: (92 + Math.cos(th) * rr) / 256,
-      p: Math.abs(th) < 0.4 ? 0.9 : 0.7,
+      cy: (SINUS_PX + Math.cos(th) * rr) / 256,
+      p: Math.abs(th) < 0.4 ? 0.9 : 0.68,
     });
   }
   return pts;
 }
 
-const MAPLE_FULL: [TilePt[], TilePt[]] = [buildMapleFull(0), buildMapleFull(1)];
-const MAPLE_GESTURE: [TilePt[], TilePt[]] = [buildMapleGesture(0), buildMapleGesture(1)];
+const MAPLE_FULL: TilePt[][] = [0, 1, 2, 3].map(buildMapleFull);
+const MAPLE_SOFT: TilePt[][] = [0, 1, 2, 3].map(buildMapleSoft);
 const LINDEN_FULL = buildLindenContour(true);
-const LINDEN_GESTURE = buildLindenContour(false);
+const LINDEN_SOFT = buildLindenContour(false);
 
-// Graceful slightly curved palmate veins radiating from blade base into the main 3 lobes
+// Palmate veins radiating organically from the exact blade sinus (0, SINUS_V) into the 5 maple lobes
 const MAPLE_VEINS: readonly [TilePt, TilePt, TilePt][] = [
   [
-    { cx: 0, cy: 96 / 256, p: 0.78 },
-    { cx: 0.008, cy: 0.58, p: 0.56 },
-    { cx: 0, cy: 0.77, p: 0.24 },
+    { cx: 0, cy: SINUS_V, p: 0.82 },
+    { cx: 0.008, cy: SINUS_V + 0.25, p: 0.54 },
+    { cx: 0, cy: SINUS_V + 0.47, p: 0.20 },
   ],
   [
-    { cx: 0, cy: 96 / 256, p: 0.7 },
-    { cx: 0.16, cy: 0.48, p: 0.5 },
-    { cx: 0.31, cy: 0.57, p: 0.22 },
+    { cx: 0, cy: SINUS_V, p: 0.72 },
+    { cx: 0.18, cy: SINUS_V + 0.11, p: 0.48 },
+    { cx: 0.34, cy: SINUS_V + 0.21, p: 0.18 },
   ],
   [
-    { cx: 0, cy: 96 / 256, p: 0.7 },
-    { cx: -0.16, cy: 0.48, p: 0.5 },
-    { cx: -0.31, cy: 0.57, p: 0.22 },
+    { cx: 0, cy: SINUS_V, p: 0.72 },
+    { cx: -0.18, cy: SINUS_V + 0.11, p: 0.48 },
+    { cx: -0.34, cy: SINUS_V + 0.21, p: 0.18 },
+  ],
+  [
+    { cx: 0, cy: SINUS_V, p: 0.56 },
+    { cx: 0.11, cy: SINUS_V - 0.04, p: 0.36 },
+    { cx: 0.19, cy: SINUS_V - 0.09, p: 0.16 },
+  ],
+  [
+    { cx: 0, cy: SINUS_V, p: 0.56 },
+    { cx: -0.11, cy: SINUS_V - 0.04, p: 0.36 },
+    { cx: -0.19, cy: SINUS_V - 0.09, p: 0.16 },
   ],
 ];
 
@@ -304,9 +275,9 @@ export type BuildDappledSketchOptions = {
 };
 
 /**
- * Generates an intricate botanical graphite study of the projected canopy for a
- * box of `width x height` CSS pixels at the instant `atMs`, yielding between
- * stages so initial page load stays under the 50 ms long-task budget.
+ * Generates a connected Retina-canvas botanical graphite study of the projected
+ * canopy for `width x height` CSS pixels at `atMs`, yielding between slices so
+ * initial page load stays strictly under the 50 ms long-task budget.
  */
 export async function buildDappledSketchAsync(
   opts: BuildDappledSketchOptions,
@@ -338,7 +309,7 @@ export async function buildDappledSketchAsync(
   const minD = 0.1 * D;
   const ptW = light.point;
 
-  // exact penumbra Jacobian matching scene.ts deriveLight (lines 1179-1241)
+  // exact penumbra Jacobian matching scene.ts deriveLight
   const lampD = Math.hypot(lx, ly, D) || 1;
   const kVec: Vec3 = lampKey ? [lx / lampD, ly / lampD, D / lampD] : sDir;
   const kz = Math.max(kVec[2], 0.12);
@@ -351,6 +322,8 @@ export async function buildDappledSketchAsync(
   const j2x = ((e2[0] * kVec[2] - kVec[0] * e2[2]) / (kz * kz)) * penScale;
   const j2y = ((e2[1] * kVec[2] - kVec[1] * e2[2]) / (kz * kz)) * penScale;
   const shadeSoft = 1 + 1.5 * light.shade;
+  /** low-angle grazing morning/evening sunlight softens & stretches shadows across the wall */
+  const grazeSoft = lampKey ? 0 : smoothstep(0.36, 0.14, light.graze);
 
   const blurPxAt = (z: number): number => {
     const denom = lampKey ? Math.max(D - z, 0.5) : 1;
@@ -359,11 +332,11 @@ export async function buildDappledSketchAsync(
     return Math.sqrt(rMin * rMaj) * ppm * shadeSoft;
   };
 
-  /** exact 1D analytical twig contrast on the wall (scene.ts TWIG_FS twigOcc at dist = 0) */
+  /** analytical twig contrast on the wall (scene.ts TWIG_FS) */
   const twigContrast = (radPx: number, z: number, wallNx: number, wallNy: number, fade: number): number => {
     const jPerp = Math.hypot(wallNx * j1x + wallNy * j1y, wallNx * j2x + wallNy * j2y);
     const penPx = ((jPerp * z) / (lampKey ? Math.max(D - z, 0.5) : 1)) * ppm * shadeSoft;
-    const b = Math.max(1.2, penPx * 1.35);
+    const b = Math.max(1.1, penPx * 1.15);
     const u = Math.min(1, radPx / b);
     return 0.5 * (3 * u - u * u * u) * fade;
   };
@@ -391,10 +364,10 @@ export async function buildDappledSketchAsync(
   };
 
   const isDim = light.phase === "night" || light.phase === "twilight";
-  const ink = isDim ? "#252321" : "#393735";
+  const ink = isDim ? "#211f1d" : "#343230";
   const toneBoost = isDim ? 1.14 : 1.0;
 
-  const padM = 0.3;
+  const padM = 0.34;
   const rx0 = -viewW * 0.5 - padM;
   const ry0 = -viewH * 0.5 - padM;
   const rx1 = viewW * 0.5 + padM;
@@ -437,8 +410,10 @@ export async function buildDappledSketchAsync(
     return x1 >= rx0 && x0 <= rx1 && y1 >= ry0 && y0 <= ry1;
   };
 
+  const strokes: DappledSketchStroke[] = [];
+  const washes: DappledSketchWash[] = [];
+
   const addStroke = (
-    list: DappledSketchStroke[],
     pts: Point[],
     at: number,
     dur: number,
@@ -467,37 +442,41 @@ export async function buildDappledSketchAsync(
       if (y < minY) minY = y;
       if (y > maxY) maxY = y;
     }
-    if (maxX < -12 || minX > w + 12 || maxY < -12 || minY > h + 12) return;
+    if (maxX < -18 || minX > w + 18 || maxY < -18 || minY > h + 18) return;
 
     const made = strokeFromPoints(pts, {
       width: strokeOpts.width,
-      tone: clamp(strokeOpts.tone * toneBoost, 0.12, 1.35),
-      jitter: strokeOpts.jitter ?? 0.2,
-      taperIn: strokeOpts.taperIn ?? 5,
-      taperOut: strokeOpts.taperOut ?? 8,
+      tone: clamp(strokeOpts.tone * toneBoost, 0.14, 1.38),
+      jitter: strokeOpts.jitter ?? 0.16,
+      taperIn: strokeOpts.taperIn ?? 4,
+      taperOut: strokeOpts.taperOut ?? 7,
       seed: nextSeed(),
       smooth: strokeOpts.smooth ?? true,
       heavyLand: strokeOpts.heavyLand ?? false,
-      step: strokeOpts.step ?? 2.6,
+      step: strokeOpts.step ?? 2.0,
       bare: strokeOpts.bare ?? false,
+      withGeom: true,
+      paths: false,
     });
-    const pad = Math.ceil(strokeOpts.width * 0.7 + 8 + (strokeOpts.jitter ?? 0.2) * 3);
-    const box: Box = {
-      x: Math.floor(minX - pad),
-      y: Math.floor(minY - pad),
-      w: Math.max(2, Math.ceil(maxX - minX + pad * 2)),
-      h: Math.max(2, Math.ceil(maxY - minY + pad * 2)),
-    };
     for (const stroke of made) {
-      list.push({ stroke, step: { at, dur }, box });
+      strokes.push({ stroke, step: { at: Math.max(0, Math.round(at)), dur: Math.max(24, Math.round(dur)) } });
     }
   };
 
+  const addWash = (wash: GraphiteWash, at: number, dur: number) => {
+    if (wash.poly.length < 3 || wash.density <= 0.01) return;
+    washes.push({
+      wash: { ...wash, density: clamp(wash.density * toneBoost, 0.02, 0.42) },
+      step: { at: Math.max(0, Math.round(at)), dur: Math.max(80, Math.round(dur)) },
+    });
+  };
+
   // =========================================================================
-  // SLICE 1: Project visible canopy -> branch chains + leaf candidates + shadow grid
+  // SLICE 1: Project visible canopy -> structural wood, lazy twig cache,
+  //          leaf candidates with exact parent twig links, and shadow grid
   // =========================================================================
-  const GW = 84;
-  const GH = Math.max(36, Math.round((GW * h) / w));
+  const GW = 76;
+  const GH = Math.max(34, Math.round((GW * h) / w));
   const occRaw = new Float32Array(GW * GH);
   const cellW = w / GW;
   const cellH = h / GH;
@@ -522,18 +501,34 @@ export async function buildDappledSketchAsync(
     }
   };
 
-  type ChainNode = { x: number; y: number; r: number; z: number; blur: number; fade: number; contrast: number };
-  type BranchChain = {
+  type ProjTwig = {
+    instIdx: number;
+    gIdx: number;
+    parent: number;
     order: number;
-    nodes: ChainNode[];
-    maxR: number;
-    avgZ: number;
-    avgBlur: number;
-    avgContrast: number;
+    ax: number;
+    ay: number;
+    bx: number;
+    by: number;
+    rA: number;
+    rB: number;
+    zA: number;
+    zB: number;
+    bA: number;
+    bB: number;
+    fA: number;
+    fB: number;
+    cA: number;
+    cB: number;
     lenPx: number;
+    inView: boolean;
   };
 
   type LeafCand = {
+    instIdx: number;
+    gLeafIdx: number;
+    parentTwig: number;
+    shootRoot: number;
     cx: number;
     cy: number;
     radPx: number;
@@ -552,11 +547,11 @@ export async function buildDappledSketchAsync(
     occ: number;
   };
 
-  const chains: BranchChain[] = [];
-  const leafCands: LeafCand[] = [];
-  const viewPad = 40;
   const twigs = canopy.twigs;
   const leaves = canopy.leaves;
+  const twigParent = canopy.twigParent;
+  const twigOrder = canopy.twigOrder;
+  const leafParentTwig = canopy.leafParentTwig;
 
   const xPiv = (
     arr: Float32Array,
@@ -574,6 +569,99 @@ export async function buildDappledSketchAsync(
     return [p[0], p[1], p[2], pw + seedOff];
   };
 
+  const twigCache = new Map<number, ProjTwig>();
+  const twigKey = (instIdx: number, gTwig: number) => instIdx * 1_000_000 + gTwig;
+
+  const getProjTwig = (instIdx: number, gTwig: number): ProjTwig | null => {
+    if (gTwig < 0) return null;
+    const key = twigKey(instIdx, gTwig);
+    const cached = twigCache.get(key);
+    if (cached) return cached;
+
+    const inst = canopy.instances[instIdx];
+    const { base, cosY, sinY, mirror, scale, seedOff } = inst;
+    const o = gTwig * STRIDE;
+    const order = twigOrder[gTwig];
+    const parent = twigParent[gTwig];
+
+    const p0 = xPiv(twigs, o + 12, base, cosY, sinY, mirror, scale, seedOff);
+    const p1 = xPiv(twigs, o + 16, base, cosY, sinY, mirror, scale, seedOff);
+    const p2 = xPiv(twigs, o + 20, base, cosY, sinY, mirror, scale, seedOff);
+    const p3 = xPiv(twigs, o + 24, base, cosY, sinY, mirror, scale, seedOff);
+    const tq0 = twigs[o + 28];
+    const tq1 = twigs[o + 29];
+    const tq2 = twigs[o + 30];
+    const tq3 = twigs[o + 31];
+
+    const wA = xformPoint([twigs[o], twigs[o + 1], twigs[o + 2]], base, cosY, sinY, mirror, scale);
+    const wB = xformPoint([twigs[o + 4], twigs[o + 5], twigs[o + 6]], base, cosY, sinY, mirror, scale);
+    const A = displace(wA, p0, p1, p2, p3, tq0, tq1, tq2, tq3, SKETCH_POSE_TIME);
+    const B = displace(wB, p0, p1, p2, p3, tq0, tq1, tq2, tq3, SKETCH_POSE_TIME);
+    const zA = Math.max(A[2], 0.06);
+    const zB = Math.max(B[2], 0.06);
+    const fA = pointFade(zA);
+    const fB = pointFade(zB);
+    const [ax, ay] = projectPx(A[0], A[1], zA);
+    const [bx, by] = projectPx(B[0], B[1], zB);
+    const lenPx = Math.hypot(bx - ax, by - ay);
+    const wnx = lenPx > 0.01 ? (by - ay) / lenPx : 0;
+    const wny = lenPx > 0.01 ? (bx - ax) / lenPx : 1;
+    const magA = ptW > 0.001 ? 1 + (D / Math.max(D - zA, minD) - 1) * ptW : 1;
+    const magB = ptW > 0.001 ? 1 + (D / Math.max(D - zB, minD) - 1) * ptW : 1;
+    const rA = 0.5 * twigs[o + 3] * scale * magA * ppm;
+    const rB = 0.5 * twigs[o + 7] * scale * magB * ppm;
+    const bA = blurPxAt(zA);
+    const bB = blurPxAt(zB);
+    const cA = twigContrast(rA, zA, wnx, wny, fA);
+    const cB = twigContrast(rB, zB, wnx, wny, fB);
+    const pad = 42;
+    const inView =
+      Math.max(ax, bx) >= -pad &&
+      Math.min(ax, bx) <= w + pad &&
+      Math.max(ay, by) >= -pad &&
+      Math.min(ay, by) <= h + pad;
+
+    const pt: ProjTwig = {
+      instIdx,
+      gIdx: gTwig,
+      parent,
+      order,
+      ax,
+      ay,
+      bx,
+      by,
+      rA,
+      rB,
+      zA,
+      zB,
+      bA,
+      bB,
+      fA,
+      fB,
+      cA,
+      cB,
+      lenPx,
+      inView,
+    };
+    twigCache.set(key, pt);
+    return pt;
+  };
+
+  /** find the shoot/tertiary anchor ID for grouping opposite-paired leaves into natural sprays */
+  const findShootAnchor = (gTwig: number): number => {
+    let cur = gTwig;
+    let steps = 0;
+    while (cur >= 0 && steps < 10) {
+      if (twigOrder[cur] <= 3) return cur;
+      cur = twigParent[cur];
+      steps++;
+    }
+    return gTwig;
+  };
+
+  const leafCands: LeafCand[] = [];
+  const structuralKeys = new Set<number>();
+
   for (let ii = 0; ii < canopy.instances.length; ii++) {
     const inst = canopy.instances[ii];
     let hit = false;
@@ -588,121 +676,29 @@ export async function buildDappledSketchAsync(
     const tpl = canopy.templates[inst.template];
     const { base, cosY, sinY, mirror, scale, seedOff, clear } = inst;
 
-    let curChain: BranchChain | null = null;
-    let prevKey = -1;
-    let prevBx = 0;
-    let prevBy = 0;
-
-    const flushChain = () => {
-      if (curChain && curChain.nodes.length >= 2 && curChain.lenPx >= 6) {
-        let zSum = 0;
-        let bSum = 0;
-        let cSum = 0;
-        for (const nd of curChain.nodes) {
-          zSum += nd.z;
-          bSum += nd.blur;
-          cSum += nd.contrast;
-        }
-        curChain.avgZ = zSum / curChain.nodes.length;
-        curChain.avgBlur = bSum / curChain.nodes.length;
-        curChain.avgContrast = cSum / curChain.nodes.length;
-        chains.push(curChain);
-      }
-      curChain = null;
-    };
-
+    // project primary boughs (and only thick high-contrast secondaries) so framing arches enter cleanly
+    // without leaving bare dead secondary tips hanging inside open paper
     for (let k = 0; k < tpl.twigCount; k++) {
-      const o = (tpl.twigStart + k) * STRIDE;
-      const p0w = twigs[o + 15];
-      const p1w = twigs[o + 19];
-      const p2w = twigs[o + 23];
-      const p3w = twigs[o + 27];
-      const order = p0w === 0 ? 0 : p1w === 0 ? 1 : p2w === 0 ? 2 : p3w === 0 ? 3 : 4;
-
-      const p0 = xPiv(twigs, o + 12, base, cosY, sinY, mirror, scale, seedOff);
-      const p1 = xPiv(twigs, o + 16, base, cosY, sinY, mirror, scale, seedOff);
-      const p2 = xPiv(twigs, o + 20, base, cosY, sinY, mirror, scale, seedOff);
-      const p3 = xPiv(twigs, o + 24, base, cosY, sinY, mirror, scale, seedOff);
-      const tq0 = twigs[o + 28];
-      const tq1 = twigs[o + 29];
-      const tq2 = twigs[o + 30];
-      const tq3 = twigs[o + 31];
-
-      const wA = xformPoint([twigs[o], twigs[o + 1], twigs[o + 2]], base, cosY, sinY, mirror, scale);
-      const wB = xformPoint([twigs[o + 4], twigs[o + 5], twigs[o + 6]], base, cosY, sinY, mirror, scale);
-      const A = displace(wA, p0, p1, p2, p3, tq0, tq1, tq2, tq3, SKETCH_POSE_TIME);
-      const B = displace(wB, p0, p1, p2, p3, tq0, tq1, tq2, tq3, SKETCH_POSE_TIME);
-      const zA = Math.max(A[2], 0.06);
-      const zB = Math.max(B[2], 0.06);
-      const fA = pointFade(zA);
-      const fB = pointFade(zB);
-      if (Math.max(fA, fB) <= 0.02) {
-        flushChain();
-        continue;
+      const gIdx = tpl.twigStart + k;
+      const ord = twigOrder[gIdx];
+      if (ord > 2) continue;
+      const tw = getProjTwig(ii, gIdx);
+      if (!tw || !tw.inView || Math.max(tw.fA, tw.fB) <= 0.02) continue;
+      const mx = (tw.ax + tw.bx) * 0.5;
+      const my = (tw.ay + tw.by) * 0.5;
+      const maxR = Math.max(tw.rA, tw.rB);
+      const maxC = Math.max(tw.cA, tw.cB);
+      const rad = maxR + Math.min(26, (tw.bA + tw.bB) * 0.42);
+      splatDisc(mx, my, rad, 0.56 * maxC);
+      if (ord === 1 && maxC >= 0.32) {
+        structuralKeys.add(twigKey(ii, gIdx));
       }
-
-      const [ax, ay] = projectPx(A[0], A[1], zA);
-      const [bx, by] = projectPx(B[0], B[1], zB);
-      if (
-        Math.max(ax, bx) < -viewPad ||
-        Math.min(ax, bx) > w + viewPad ||
-        Math.max(ay, by) < -viewPad ||
-        Math.min(ay, by) > h + viewPad
-      ) {
-        flushChain();
-        continue;
-      }
-
-      const segLen = Math.hypot(bx - ax, by - ay);
-      if (segLen < 0.4) continue;
-      // wall-space perpendicular normal for exact penumbra contrast
-      const wnx = (by - ay) / segLen;
-      const wny = (bx - ax) / segLen;
-
-      const magA = ptW > 0.001 ? 1 + (D / Math.max(D - zA, minD) - 1) * ptW : 1;
-      const magB = ptW > 0.001 ? 1 + (D / Math.max(D - zB, minD) - 1) * ptW : 1;
-      const rA = 0.5 * twigs[o + 3] * scale * magA * ppm;
-      const rB = 0.5 * twigs[o + 7] * scale * magB * ppm;
-      const bA = blurPxAt(zA);
-      const bB = blurPxAt(zB);
-      const cA = twigContrast(rA, zA, wnx, wny, fA);
-      const cB = twigContrast(rB, zB, wnx, wny, fB);
-
-      if (order <= 2 || rA > 1.8) {
-        const mx = (ax + bx) * 0.5;
-        const my = (ay + by) * 0.5;
-        const rad = Math.max(rA, rB) + Math.min(26, (bA + bB) * 0.42);
-        splatDisc(mx, my, rad, 0.58 * Math.max(cA, cB));
-      }
-
-      const key = order * 1e6 + Math.round((p3w || p2w || p1w || p0w) * 1e5);
-      if (curChain && prevKey === key && Math.hypot(ax - prevBx, ay - prevBy) < 2.5) {
-        curChain.nodes.push({ x: bx, y: by, r: rB, z: zB, blur: bB, fade: fB, contrast: cB });
-        if (rB > curChain.maxR) curChain.maxR = rB;
-        curChain.lenPx += segLen;
-      } else {
-        flushChain();
-        curChain = {
-          order,
-          nodes: [
-            { x: ax, y: ay, r: rA, z: zA, blur: bA, fade: fA, contrast: cA },
-            { x: bx, y: by, r: rB, z: zB, blur: bB, fade: fB, contrast: cB },
-          ],
-          maxR: Math.max(rA, rB),
-          avgZ: 0,
-          avgBlur: 0,
-          avgContrast: 0,
-          lenPx: segLen,
-        };
-      }
-      prevKey = key;
-      prevBx = bx;
-      prevBy = by;
     }
-    flushChain();
 
+    // project leaves & splat real canopy occlusion
     for (let k = 0; k < tpl.leafCount; k++) {
-      const o = (tpl.leafStart + k) * STRIDE;
+      const gLeafIdx = tpl.leafStart + k;
+      const o = gLeafIdx * STRIDE;
       const lSeed = fract(k * 0.6180339 + seedOff * 0.137);
       const rest = xformPoint([leaves[o], leaves[o + 1], leaves[o + 2]], base, cosY, sinY, mirror, scale);
       if (clear > 0 && rest[2] < clear - 0.5 * fract(lSeed * 7.13)) continue;
@@ -711,7 +707,7 @@ export async function buildDappledSketchAsync(
       const approxFade = pointFade(approxZ);
       if (approxFade <= 0.02) continue;
       const [approxX, approxY] = projectPx(rest[0], rest[1], approxZ);
-      if (approxX < -100 || approxX > w + 100 || approxY < -100 || approxY > h + 100) continue;
+      if (approxX < -105 || approxX > w + 105 || approxY < -105 || approxY > h + 105) continue;
 
       const p0 = xPiv(leaves, o + 12, base, cosY, sinY, mirror, scale, seedOff);
       const p1 = xPiv(leaves, o + 16, base, cosY, sinY, mirror, scale, seedOff);
@@ -751,12 +747,15 @@ export async function buildDappledSketchAsync(
       const U: Vec3 = [PTip[0] - O[0], PTip[1] - O[1], PTip[2] - O[2]];
       const V: Vec3 = [PSide[0] - O[0], PSide[1] - O[1], PSide[2] - O[2]];
 
-      const midW: Vec3 = [O[0] + U[0] * 0.55, O[1] + U[1] * 0.55, O[2] + U[2] * 0.55];
+      const isLocust = tile >= 3 && tile <= 5;
+      const midAlong = isLocust ? 0.5 : 0.28;
+      const midW: Vec3 = [O[0] + U[0] * midAlong, O[1] + U[1] * midAlong, O[2] + U[2] * midAlong];
       const z = Math.max(midW[2], 0.06);
       const fade = pointFade(z);
       if (fade <= 0.02) continue;
       const [cx, cy] = projectPx(midW[0], midW[1], z);
-      const [tx, ty] = projectPx(O[0] + U[0] * 0.92, O[1] + U[1] * 0.92, Math.max(O[2] + U[2] * 0.92, 0.06));
+      const tipAlong = isLocust ? 0.92 : 0.66;
+      const [tx, ty] = projectPx(O[0] + U[0] * tipAlong, O[1] + U[1] * tipAlong, Math.max(O[2] + U[2] * tipAlong, 0.06));
       const [sxP, syP] = projectPx(midW[0] + V[0] * 0.44, midW[1] + V[1] * 0.44, Math.max(midW[2] + V[2] * 0.44, 0.06));
       const axisA = Math.hypot(tx - cx, ty - cy);
       const axisB = Math.hypot(sxP - cx, syP - cy);
@@ -764,15 +763,19 @@ export async function buildDappledSketchAsync(
       const minAxisPx = Math.min(axisA, axisB);
       const blur = blurPxAt(z);
 
-      // splat all depths so far overlapping foliage clouds register their true shadow darkness
-      const splatR = Math.max(cellW * 1.2, radPx * 1.0 + Math.min(34, blur * 0.65));
+      const splatR = Math.max(cellW * 1.2, radPx * 1.02 + Math.min(34, blur * 0.65));
       const splatOp = clamp((radPx / (radPx + blur * 0.3)) * 0.6 * fade, 0.18, 0.6);
       splatDisc(cx, cy, splatR, splatOp);
 
-      if (cx < -radPx * 0.55 || cx > w + radPx * 0.55 || cy < -radPx * 0.55 || cy > h + radPx * 0.55) continue;
-      if (radPx < 5.5) continue;
+      if (cx < -radPx * 0.35 || cx > w + radPx * 0.35 || cy < -radPx * 0.35 || cy > h + radPx * 0.35) continue;
+      if (radPx < 6.5) continue;
 
+      const parentTwig = leafParentTwig[gLeafIdx];
       leafCands.push({
+        instIdx: ii,
+        gLeafIdx,
+        parentTwig,
+        shootRoot: findShootAnchor(parentTwig),
         cx,
         cy,
         radPx,
@@ -793,7 +796,7 @@ export async function buildDappledSketchAsync(
     }
   }
 
-  // two separable 3-tap box blur passes -> soft shadow envelope
+  // two separable 3-tap box blur passes -> soft shadow density field
   const occMass = new Float32Array(occRaw);
   const tmp = new Float32Array(GW * GH);
   for (let pass = 0; pass < 2; pass++) {
@@ -825,201 +828,17 @@ export async function buildDappledSketchAsync(
   let minBlur = Infinity;
   for (const lf of leafCands) if (lf.blur < minBlur) minBlur = lf.blur;
   if (!Number.isFinite(minBlur)) minBlur = 4;
-  const globalSoftness = smoothstep(10, 32, minBlur);
+  const globalSoftness = Math.max(smoothstep(10, 32, minBlur), grazeSoft * 0.85);
 
   await yieldTask();
   if (isDead?.()) return null;
 
   // =========================================================================
-  // SLICE 2: LAYER 0 & 1 — Physically-Contrasted Limbs, Branches & Crisp Twigs
-  // =========================================================================
-  const limbItems: DappledSketchStroke[] = [];
-  const branchItems: DappledSketchStroke[] = [];
-  const clusterItems: DappledSketchStroke[] = [];
-
-  const clipChain = (nodes: ChainNode[], pad = 10): ChainNode[][] => {
-    const inside = (nd: ChainNode) => nd.x >= -pad && nd.x <= w + pad && nd.y >= -pad && nd.y <= h + pad;
-    const runs: ChainNode[][] = [];
-    let cur: ChainNode[] = [];
-    for (let i = 0; i < nodes.length; i++) {
-      const nd = nodes[i];
-      if (inside(nd)) {
-        if (cur.length === 0 && i > 0) cur.push(nodes[i - 1]);
-        cur.push(nd);
-      } else if (cur.length > 0) {
-        cur.push(nd);
-        if (cur.length >= 2) runs.push(cur);
-        cur = [];
-      }
-    }
-    if (cur.length >= 2) runs.push(cur);
-    return runs;
-  };
-
-  // Use physical penumbra contrast (`avgContrast`) so blurred far boughs don't read as dark hard bars
-  const bigLimbs = chains
-    .filter((c) => {
-      if (c.order > 1 && c.maxR < 4.2) return false;
-      if (c.avgContrast < 0.28) return false;
-      if (c.order === 0) {
-        const mid = c.nodes[c.nodes.length >> 1];
-        if (c.avgBlur > 14 || sampleOcc(occMass, mid.x, mid.y) > 0.58) return false;
-      }
-      return true;
-    })
-    .sort((a, b) => b.avgContrast * (b.maxR * 2 + b.lenPx * 0.03) - a.avgContrast * (a.maxR * 2 + a.lenPx * 0.03))
-    .slice(0, mobile ? 10 : 16);
-
-  const medBranches = chains
-    .filter((c) => c.order === 2 && c.maxR < 4.2 && c.lenPx >= 18 && c.avgContrast >= 0.24)
-    .sort((a, b) => b.avgContrast * b.lenPx - a.avgContrast * a.lenPx)
-    .slice(0, mobile ? 18 : 28);
-
-  const fineTwigs = chains
-    .filter((c) => c.order >= 3 && c.lenPx >= 16 && c.avgContrast >= 0.28 && c.avgBlur < Math.max(13, minBlur * 1.9))
-    .map((c) => {
-      const mid = c.nodes[c.nodes.length >> 1];
-      const occ = sampleOcc(occMass, mid.x, mid.y);
-      const visScore = c.avgContrast * (1.1 - occ * 0.85) * Math.min(1.4, c.lenPx / 45);
-      return { c, visScore };
-    })
-    .sort((a, b) => b.visScore - a.visScore)
-    .slice(0, mobile ? 18 : 30)
-    .map((x) => x.c);
-
-  bigLimbs.forEach((chain, idx) => {
-    const runs = clipChain(chain.nodes, 12);
-    const baseAt = Math.min(310, idx * (mobile ? 30 : 24));
-    const cScale = smoothstep(0.22, 0.92, chain.avgContrast);
-    // scale-invariant physical penumbra blur (wall metres) so mobile and desktop soften identically
-    const avgBlurM = chain.avgBlur / Math.max(ppm, 1);
-    const blurF = smoothstep(0.015, 0.036, avgBlurM);
-    for (const run of runs) {
-      if (run.length < 2) continue;
-      // soften mid/far limbs running behind dense leaf cover so they sit behind the foliage
-      let occSum = 0;
-      for (let i = 0; i < run.length; i++) occSum += sampleOcc(occMass, run[i].x, run[i].y);
-      const avgOcc = occSum / run.length;
-      const canopyVeil = chain.avgZ > 1.7 ? 1 - 0.36 * smoothstep(0.48, 0.85, avgOcc) : 1;
-      const sharpF = (1 - blurF * 0.45) * (0.45 + 0.55 * cScale) * canopyVeil;
-      const fadeF = run[0].fade;
-      const dur = clamp(140 + chain.lenPx * 0.48, 140, 310);
-
-      const bodyW = clamp(chain.maxR * 1.65, 2.4 * sc, 24 * sc);
-      const bodyPts: Point[] = run.map((nd, i) => ({
-        x: nd.x,
-        y: nd.y,
-        p: clamp((nd.r / Math.max(chain.maxR, 1)) * (0.94 - 0.12 * (i / run.length)), 0.22, 0.96),
-      }));
-
-      // Out-of-focus or low-contrast limb: soft atmospheric wash only (no dark hard line)
-      if (blurF > 0.38 || chain.avgContrast < 0.65) {
-        addStroke(clusterItems, bodyPts, baseAt + 110, dur, {
-          width: bodyW * 1.08,
-          tone: clamp(0.26 + 0.24 * cScale, 0.2, 0.48) * canopyVeil * fadeF,
-          jitter: 0.42,
-          taperIn: 14,
-          taperOut: 20,
-          step: 3.0,
-        });
-        continue;
-      }
-
-      // Crisp near structural limb: solid textured graphite body + expressive asymmetric shadow contour
-      addStroke(limbItems, bodyPts, baseAt, dur, {
-        width: bodyW,
-        tone: 0.56 * sharpF * fadeF,
-        jitter: 0.3,
-        taperIn: 8,
-        taperOut: 14,
-        heavyLand: true,
-        step: 2.8,
-      });
-
-      if (chain.maxR >= 4.8) {
-        const n = run.length;
-        const edgePts: Point[] = [];
-        const lightEdgePts: Point[] = [];
-        const sideSign = r() < 0.5 ? 1 : -1;
-        for (let i = 0; i < n; i++) {
-          if (run[i].r < 3.0) continue;
-          const prev = run[Math.max(0, i - 1)];
-          const next = run[Math.min(n - 1, i + 1)];
-          const dx = next.x - prev.x;
-          const dy = next.y - prev.y;
-          const len = Math.hypot(dx, dy) || 1;
-          const nx = -dy / len;
-          const ny = dx / len;
-          const rad = Math.min(18 * sc, run[i].r * 0.72);
-          const pEdge = clamp(0.88 - 0.3 * (i / Math.max(1, n - 1)), 0.38, 0.94);
-          edgePts.push({ x: run[i].x + nx * rad * sideSign, y: run[i].y + ny * rad * sideSign, p: pEdge });
-          if (i >= Math.floor(n * 0.14) && i <= Math.ceil(n * 0.82)) {
-            lightEdgePts.push({ x: run[i].x - nx * rad * 0.8 * sideSign, y: run[i].y - ny * rad * 0.8 * sideSign, p: pEdge * 0.66 });
-          }
-        }
-        if (edgePts.length >= 2) {
-          addStroke(limbItems, edgePts, baseAt + 42, dur * 0.88, {
-            width: sw(1.9),
-            tone: 0.9 * sharpF * fadeF,
-            jitter: 0.34,
-            taperIn: 10,
-            taperOut: 14,
-            step: 2.6,
-          });
-        }
-        if (lightEdgePts.length >= 2 && chain.maxR >= 7.5 && avgBlurM < 0.018) {
-          addStroke(limbItems, lightEdgePts, baseAt + 86, dur * 0.68, {
-            width: sw(1.2),
-            tone: 0.48 * sharpF * fadeF,
-            jitter: 0.36,
-            taperIn: 12,
-            taperOut: 16,
-            bare: true,
-            step: 3.0,
-          });
-        }
-      }
-    }
-  });
-
-  // Layer 1: Secondary branches & crisp twigs (240 ms -> 950 ms)
-  const allBranches = [...medBranches, ...fineTwigs];
-  allBranches.forEach((chain, idx) => {
-    const runs = clipChain(chain.nodes, 8);
-    const frac = idx / Math.max(1, allBranches.length - 1);
-    const isFine = chain.order >= 3;
-    const at = Math.round(240 + frac * 560 + (r() - 0.5) * 28);
-    const cScale = smoothstep(0.2, 0.85, chain.avgContrast);
-    for (const run of runs) {
-      if (run.length < 2) continue;
-      const pts: Point[] = run.map((nd, i) => ({
-        x: nd.x,
-        y: nd.y,
-        p: clamp(0.84 - 0.38 * (i / Math.max(1, run.length - 1)) + (r() - 0.5) * 0.08, 0.34, 0.92),
-      }));
-      const dur = clamp(68 + chain.lenPx * 0.62, 68, 200);
-      const target = cScale < 0.45 ? clusterItems : branchItems;
-      addStroke(target, pts, at, dur, {
-        width: sw(isFine ? clamp(chain.maxR * 0.95, 0.85, 1.45) : clamp(chain.maxR * 1.15, 1.25, 2.6)),
-        tone: (isFine ? 0.74 : 0.84) * (0.38 + 0.62 * cScale) * run[0].fade,
-        jitter: isFine ? 0.18 : 0.24,
-        taperIn: 4,
-        taperOut: 8,
-        bare: isFine || cScale < 0.45,
-        step: isFine ? 2.8 : 2.6,
-      });
-    }
-  });
-
-  await yieldTask();
-  if (isDead?.()) return null;
-
-  // =========================================================================
-  // SLICE 3a: Curate Leaves & Draw Tier 1 Crisp Foreground Maple Leaves
+  // SLICE 2: Curate Connected Leaf Sprays & Trace Mandatory Ancestor Chains
   // =========================================================================
   for (const lf of leafCands) {
     lf.occ = sampleOcc(occMass, lf.cx, lf.cy);
-    const probeR = Math.max(cellW * 1.4, lf.radPx * 1.35);
+    const probeR = Math.max(cellW * 1.4, lf.radPx * 1.38);
     let minNeigh = 1;
     let maxNeigh = 0;
     for (let a = 0; a < 8; a++) {
@@ -1031,19 +850,19 @@ export async function buildDappledSketchAsync(
       if (oVal < minNeigh) minNeigh = oVal;
       if (oVal > maxNeigh) maxNeigh = oVal;
     }
-    lf.edgeContrast = Math.max(0, 0.88 - minNeigh);
+    lf.edgeContrast = Math.max(0, 0.90 - minNeigh);
     const relSharp = 1 / (1 + Math.max(0, lf.blur - minBlur * 0.8) / 8);
-    const sizeScore = smoothstep(7, 24, lf.radPx) * (1 - 0.22 * smoothstep(58, 115, lf.radPx));
-    // gently penalize edge-on sliver leaves so full recognizable maple silhouettes win
-    const faceOn = smoothstep(0.18, 0.55, lf.minAxisPx / Math.max(lf.radPx, 1));
-    const isolatedBonus = lf.occ < 0.45 && maxNeigh < 0.55 ? 0.35 : 0;
+    const sizeScore = smoothstep(8.0, 24, lf.radPx) * (1 - 0.26 * smoothstep(56, 110, lf.radPx));
+    const aspectRatio = lf.radPx / Math.max(lf.minAxisPx, 0.5);
+    const faceOn = smoothstep(0.24, 0.58, lf.minAxisPx / Math.max(lf.radPx, 1)) * (1 - smoothstep(2.4, 3.4, aspectRatio));
+    const isolatedBonus = lf.occ < 0.45 && maxNeigh < 0.55 ? 0.28 : 0;
     lf.score =
-      relSharp * 1.45 +
-      lf.edgeContrast * 1.5 +
+      relSharp * 1.50 +
+      lf.edgeContrast * 1.55 +
       sizeScore * 0.72 +
-      faceOn * 0.65 +
+      faceOn * 0.85 +
       isolatedBonus +
-      (r() - 0.5) * 0.18;
+      (r() - 0.5) * 0.14;
   }
 
   leafCands.sort((a, b) => b.score - a.score);
@@ -1052,9 +871,11 @@ export async function buildDappledSketchAsync(
   const placedT2: { x: number; y: number; r: number }[] = [];
   const tier1: LeafCand[] = [];
   const tier2: LeafCand[] = [];
-  // keep soft grazing scenes (high globalSoftness) restrained and atmospheric
-  const maxTier1 = Math.round((mobile ? 38 : 60) * (1 - 0.42 * globalSoftness));
-  const maxTier2 = mobile ? 24 : 40;
+  const selectedShoots = new Set<number>();
+
+  // keep dreamy grazing morning scenes (high grazeSoft) airy & restrained
+  const maxTier1 = Math.round((mobile ? 34 : 56) * (1 - 0.52 * globalSoftness));
+  const maxTier2 = Math.round((mobile ? 20 : 34) * (1 - 0.35 * grazeSoft));
 
   const isTooClose = (list: { x: number; y: number; r: number }[], x: number, y: number, rad: number, k: number) => {
     for (let i = 0; i < list.length; i++) {
@@ -1067,47 +888,407 @@ export async function buildDappledSketchAsync(
     return false;
   };
 
-  const qCols = 4;
-  const qRows = 2;
-  const qCap2 = Math.ceil(maxTier2 / (qCols * qRows)) + 3;
-  const qCount2 = new Uint8Array(qCols * qRows);
+  const maxAspect = grazeSoft > 0.35 ? 2.65 : 2.95;
+  const shootKeyOf = (lf: LeafCand) => lf.instIdx * 1_000_000 + lf.shootRoot;
 
-  for (const lf of leafCands) {
-    // skip razor-thin edge-on shards
-    if (lf.minAxisPx < 4.5 && lf.radPx / Math.max(lf.minAxisPx, 0.5) > 3.2) continue;
-
-    if (tier1.length < maxTier1 && lf.radPx >= 8.5 && lf.blur < Math.max(15, minBlur * 1.9)) {
-      const spacing = lf.edgeContrast > 0.42 ? 0.48 : 0.64;
+  // Pass 0 selects leading focal sprays; Pass 1 adds opposite-paired companions on those exact shoots
+  for (let pass = 0; pass < 2; pass++) {
+    for (const lf of leafCands) {
+      if (tier1.length >= maxTier1) break;
+      const ar = lf.radPx / Math.max(lf.minAxisPx, 0.5);
+      if (lf.minAxisPx < 5.2 || ar > maxAspect) continue;
+      if (lf.radPx < 9.0 || lf.radPx > 125 || lf.blur >= Math.max(15, minBlur * 1.95)) continue;
+      if (lf.parentTwig < 0) continue;
+      const sk = shootKeyOf(lf);
+      const isCompanion = selectedShoots.has(sk);
+      if (pass === 1 && !isCompanion) continue;
+      const spacing = isCompanion ? 0.40 : lf.edgeContrast > 0.42 ? 0.50 : 0.64;
       if (!isTooClose(placedT1, lf.cx, lf.cy, lf.radPx, spacing)) {
         tier1.push(lf);
         placedT1.push({ x: lf.cx, y: lf.cy, r: lf.radPx });
-        continue;
-      }
-    }
-    if (tier2.length < maxTier2 && lf.radPx >= 8.0 && lf.blur < Math.max(38, minBlur * 4.5)) {
-      const qi =
-        clamp(Math.floor((lf.cx / w) * qCols), 0, qCols - 1) +
-        clamp(Math.floor((lf.cy / h) * qRows), 0, qRows - 1) * qCols;
-      if (
-        qCount2[qi] < qCap2 &&
-        !isTooClose(placedT1, lf.cx, lf.cy, lf.radPx, 0.46) &&
-        !isTooClose(placedT2, lf.cx, lf.cy, lf.radPx, 0.68)
-      ) {
-        tier2.push(lf);
-        placedT2.push({ x: lf.cx, y: lf.cy, r: lf.radPx });
-        qCount2[qi]++;
+        selectedShoots.add(sk);
       }
     }
   }
 
+  // Tier 2 softer overlapping mid-depth leaves (100% connected via ancestor walk too)
+  const qCols = 4;
+  const qRows = 2;
+  const qCap2 = Math.ceil(maxTier2 / (qCols * qRows)) + 2;
+  const qCount2 = new Uint8Array(qCols * qRows);
+  for (const lf of leafCands) {
+    if (tier2.length >= maxTier2) break;
+    if (lf.parentTwig < 0) continue;
+    const ar = lf.radPx / Math.max(lf.minAxisPx, 0.5);
+    if (lf.minAxisPx < 5.0 || ar > maxAspect) continue;
+    if (lf.radPx < 9.0 || lf.radPx > 130 || lf.blur >= Math.max(36, minBlur * 4.2)) continue;
+    // keep soft mid-depth leaves cleanly inside the frame so no stray edge fragments appear
+    if (lf.cx < 10 || lf.cx > w - 10 || lf.cy < 10 || lf.cy > h - 10) continue;
+    const qi =
+      clamp(Math.floor((lf.cx / w) * qCols), 0, qCols - 1) +
+      clamp(Math.floor((lf.cy / h) * qRows), 0, qRows - 1) * qCols;
+    if (
+      qCount2[qi] < qCap2 &&
+      !isTooClose(placedT1, lf.cx, lf.cy, lf.radPx, 0.44) &&
+      !isTooClose(placedT2, lf.cx, lf.cy, lf.radPx, 0.64)
+    ) {
+      tier2.push(lf);
+      placedT2.push({ x: lf.cx, y: lf.cy, r: lf.radPx });
+      qCount2[qi]++;
+    }
+  }
+
+  // STRICT CONNECTED-TREE WALK:
+  // Mark every ancestor twig segment from EVERY drawn leaf back to the entering limb/frame edge.
+  const requiredWood = new Map<number, number>(); // twigKey -> best tier (1 or 2)
+  const leafPetioleSegs = new Map<LeafCand, ProjTwig[]>();
+
+  const traceLeafAncestors = (lf: LeafCand, tier: number) => {
+    const petSegs: ProjTwig[] = [];
+    let cur = lf.parentTwig;
+    let outsideRun = 0;
+    let steps = 0;
+    while (cur >= 0 && steps < 96) {
+      steps++;
+      const tw = getProjTwig(lf.instIdx, cur);
+      if (!tw || Math.max(tw.fA, tw.fB) <= 0.01) break;
+      if (tw.order === 5) {
+        petSegs.push(tw);
+      } else {
+        const k = twigKey(lf.instIdx, cur);
+        const prev = requiredWood.get(k);
+        if (prev === undefined || tier < prev) requiredWood.set(k, tier);
+      }
+      if (!tw.inView) {
+        outsideRun++;
+        if (outsideRun >= 2) break;
+      } else {
+        outsideRun = 0;
+      }
+      cur = tw.parent;
+    }
+    petSegs.reverse();
+    leafPetioleSegs.set(lf, petSegs);
+  };
+
+  for (const lf of tier1) traceLeafAncestors(lf, 1);
+  for (const lf of tier2) traceLeafAncestors(lf, 2);
+
+  // Include prominent primary framing limbs traced continuously back to the frame edge
+  for (const sk of structuralKeys) {
+    const tw = twigCache.get(sk);
+    if (!tw || tw.order === 0) continue;
+    let cur = tw.gIdx;
+    let outsideRun = 0;
+    let steps = 0;
+    while (cur >= 0 && steps < 48) {
+      steps++;
+      const seg = getProjTwig(tw.instIdx, cur);
+      if (!seg || Math.max(seg.fA, seg.fB) <= 0.01 || seg.order === 0) break;
+      const k = twigKey(tw.instIdx, cur);
+      if (!requiredWood.has(k)) requiredWood.set(k, 3);
+      if (!seg.inView) {
+        outsideRun++;
+        if (outsideRun >= 2) break;
+      } else {
+        outsideRun = 0;
+      }
+      cur = seg.parent;
+    }
+  }
+
+  await yieldTask();
+  if (isDead?.()) return null;
+
+  // =========================================================================
+  // SLICE 3: Assemble Continuous Connected Wood Chains & Draw Stages 1-2
+  //          (Limbs 0-650ms -> Branches/Twigs 340-1060ms)
+  // =========================================================================
+  const childMap = new Map<number, number[]>();
+  for (const k of requiredWood.keys()) {
+    const tw = twigCache.get(k);
+    if (!tw || tw.parent < 0) continue;
+    const pk = twigKey(tw.instIdx, tw.parent);
+    if (!requiredWood.has(pk)) continue;
+    let arr = childMap.get(pk);
+    if (!arr) {
+      arr = [];
+      childMap.set(pk, arr);
+    }
+    arr.push(k);
+  }
+
+  type WoodChain = {
+    instIdx: number;
+    order: number;
+    tier: number;
+    segs: ProjTwig[];
+    parentEndKey: number;
+    maxR: number;
+    avgZ: number;
+    avgBlur: number;
+    avgContrast: number;
+    lenPx: number;
+    startAt: number;
+    endAt: number;
+  };
+
+  const woodChains: WoodChain[] = [];
+  const visited = new Set<number>();
+
+  const starts: number[] = [];
+  for (const k of requiredWood.keys()) {
+    const tw = twigCache.get(k)!;
+    const pk = tw.parent >= 0 ? twigKey(tw.instIdx, tw.parent) : -1;
+    const pTw = pk >= 0 && requiredWood.has(pk) ? twigCache.get(pk)! : null;
+    if (!pTw || pTw.order !== tw.order) {
+      starts.push(k);
+    } else {
+      const sibs = childMap.get(pk) ?? [];
+      const sameOrderSibs = sibs.filter((sk) => twigCache.get(sk)?.order === pTw.order);
+      if (sameOrderSibs.length > 1) starts.push(k);
+    }
+  }
+
+  starts.sort((a, b) => twigCache.get(a)!.order - twigCache.get(b)!.order || a - b);
+
+  for (const startKey of starts) {
+    if (visited.has(startKey)) continue;
+    const first = twigCache.get(startKey)!;
+    const segs: ProjTwig[] = [first];
+    visited.add(startKey);
+    let tier = requiredWood.get(startKey) ?? 3;
+    let curKey = startKey;
+
+    while (true) {
+      const kids = childMap.get(curKey);
+      if (!kids || kids.length === 0) break;
+      const sameOrder = kids.filter((ck) => !visited.has(ck) && twigCache.get(ck)?.order === first.order);
+      if (sameOrder.length !== 1) break;
+      const nextKey = sameOrder[0];
+      visited.add(nextKey);
+      segs.push(twigCache.get(nextKey)!);
+      const t = requiredWood.get(nextKey) ?? 3;
+      if (t < tier) tier = t;
+      curKey = nextKey;
+    }
+
+    let maxR = 0;
+    let zSum = 0;
+    let bSum = 0;
+    let cSum = 0;
+    let lenPx = 0;
+    let anyVisible = false;
+    for (const s of segs) {
+      if (s.rA > maxR) maxR = s.rA;
+      if (s.rB > maxR) maxR = s.rB;
+      zSum += (s.zA + s.zB) * 0.5;
+      bSum += (s.bA + s.bB) * 0.5;
+      cSum += (s.cA + s.cB) * 0.5;
+      lenPx += s.lenPx;
+      if (s.inView) anyVisible = true;
+    }
+    if (!anyVisible || lenPx < 1.2) continue;
+
+    const pk = first.parent >= 0 ? twigKey(first.instIdx, first.parent) : -1;
+    woodChains.push({
+      instIdx: first.instIdx,
+      order: first.order,
+      tier,
+      segs,
+      parentEndKey: requiredWood.has(pk) ? pk : -1,
+      maxR,
+      avgZ: zSum / segs.length,
+      avgBlur: bSum / segs.length,
+      avgContrast: cSum / segs.length,
+      lenPx,
+      startAt: 0,
+      endAt: 0,
+    });
+  }
+
+  const segArrival = new Map<number, number>();
+  const sunAng = Math.atan2(-kVec[1], kVec[0]);
+  const grazeAtten = 1 - 0.52 * grazeSoft;
+
+  woodChains.sort((a, b) => a.order - b.order || b.maxR - a.maxR);
+
+  let limbCount = 0;
+  let branchCount = 0;
+  let twigCount = 0;
+
+  for (const chain of woodChains) {
+    const parentTime = chain.parentEndKey >= 0 ? segArrival.get(chain.parentEndKey) : undefined;
+    const isLimb = chain.order <= 1 || chain.maxR >= 5.2;
+    const isMedBranch = !isLimb && chain.order === 2;
+    const isFineTwig = !isLimb && !isMedBranch;
+
+    let startAt: number;
+    let dur: number;
+    if (isLimb) {
+      startAt = parentTime !== undefined ? Math.min(340, parentTime - 35) : Math.min(260, limbCount * 40);
+      dur = clamp(180 + chain.lenPx * 0.52, 180, 360);
+      limbCount++;
+    } else if (isMedBranch) {
+      startAt = parentTime !== undefined ? clamp(parentTime - 28, 180, 560) : 220 + (branchCount % 12) * 32;
+      dur = clamp(115 + chain.lenPx * 0.58, 115, 250);
+      branchCount++;
+    } else {
+      startAt = parentTime !== undefined ? clamp(parentTime - 24, 340, 880) : 400 + (twigCount % 18) * 28;
+      dur = clamp(68 + chain.lenPx * 0.68, 68, 180);
+      twigCount++;
+    }
+    chain.startAt = Math.max(0, startAt);
+    chain.endAt = chain.startAt + dur;
+
+    let accLen = 0;
+    const totalLen = Math.max(1, chain.lenPx);
+    for (const seg of chain.segs) {
+      accLen += seg.lenPx;
+      segArrival.set(twigKey(chain.instIdx, seg.gIdx), chain.startAt + (accLen / totalLen) * dur);
+    }
+
+    const nodes: { x: number; y: number; r: number; fade: number; contrast: number }[] = [
+      { x: chain.segs[0].ax, y: chain.segs[0].ay, r: chain.segs[0].rA, fade: chain.segs[0].fA, contrast: chain.segs[0].cA },
+    ];
+    for (const seg of chain.segs) {
+      nodes.push({ x: seg.bx, y: seg.by, r: seg.rB, fade: seg.fB, contrast: seg.cB });
+    }
+
+    const avgBlurM = chain.avgBlur / Math.max(ppm, 1);
+    const blurF = smoothstep(0.012, 0.030, avgBlurM);
+    const cScale = smoothstep(0.18, 0.90, chain.avgContrast);
+    const supportsT1 = chain.tier === 1;
+    const supportsT2 = chain.tier === 2;
+    const fadeF = nodes[0].fade;
+
+    if (isLimb) {
+      // Broad structural limb: smooth tapered cotton-paper wash clipped to the limb silhouette,
+      // with natural collar taper at parent forks so joints flow cleanly without overlapping tape ends
+      const n = nodes.length;
+      const hasForkBase = chain.parentEndKey >= 0;
+      const leftPts: Pt[] = [];
+      const rightPts: Pt[] = [];
+      const shadowEdge: Point[] = [];
+      const litEdge: Point[] = [];
+      const sideSign = r() < 0.5 ? 1 : -1;
+
+      for (let i = 0; i < n; i++) {
+        const prev = nodes[Math.max(0, i - 1)];
+        const next = nodes[Math.min(n - 1, i + 1)];
+        const dx = next.x - prev.x;
+        const dy = next.y - prev.y;
+        const l = Math.hypot(dx, dy) || 1;
+        const nx = -dy / l;
+        const ny = dx / l;
+        const forkPinch = hasForkBase && i === 0 ? 0.35 : hasForkBase && i === 1 ? 0.82 : 1;
+        const rad = clamp(nodes[i].r * 0.92 * forkPinch, 1.2 * sc, 20 * sc);
+        leftPts.push({ x: nodes[i].x + nx * rad, y: nodes[i].y + ny * rad });
+        rightPts.push({ x: nodes[i].x - nx * rad, y: nodes[i].y - ny * rad });
+        const pEdge = clamp((0.88 - 0.28 * (i / Math.max(1, n - 1))) * (hasForkBase && i === 0 ? 0.45 : 1), 0.30, 0.94);
+        shadowEdge.push({ x: nodes[i].x + nx * rad * 0.86 * sideSign, y: nodes[i].y + ny * rad * 0.86 * sideSign, p: pEdge });
+        if (!hasForkBase || i >= 1) {
+          litEdge.push({ x: nodes[i].x - nx * rad * 0.82 * sideSign, y: nodes[i].y - ny * rad * 0.82 * sideSign, p: pEdge * 0.58 });
+        }
+      }
+
+      const limbPoly = [...leftPts, ...rightPts.reverse()];
+      const p0 = nodes[0];
+      const pLast = nodes[n - 1];
+      const limbAng = Math.atan2(pLast.y - p0.y, pLast.x - p0.x);
+      const midN = nodes[n >> 1];
+      const perpX = -Math.sin(limbAng) * chain.maxR * sideSign;
+      const perpY = Math.cos(limbAng) * chain.maxR * sideSign;
+
+      const washDensity =
+        blurF > 0.45 && !supportsT1
+          ? clamp(0.10 + 0.11 * cScale, 0.08, 0.20) * fadeF * grazeAtten
+          : clamp(0.16 + 0.16 * cScale * (1 - blurF * 0.42), 0.12, 0.30) * fadeF * grazeAtten;
+      addWash(
+        {
+          poly: limbPoly,
+          angle: limbAng + (r() - 0.5) * 0.16,
+          from: { x: midN.x - perpX, y: midN.y - perpY },
+          to: { x: midN.x + perpX, y: midN.y + perpY },
+          density: washDensity,
+          seed: nextSeed(),
+        },
+        chain.startAt,
+        dur * 0.95,
+      );
+
+      // Soft grazing or deeply blurred limbs stay velvety wash-only; sharp limbs get sculptural contour accents
+      if ((blurF < 0.62 || supportsT1) && grazeSoft < 0.68) {
+        const sharpGain = (1 - blurF * 0.48) * (0.52 + 0.48 * cScale) * grazeAtten;
+        addStroke(shadowEdge, chain.startAt + 18, dur * 0.92, {
+          width: sw(clamp(1.18 + chain.maxR * 0.08, 1.25, 2.05)),
+          tone: Math.max(supportsT1 ? 0.54 * grazeAtten : 0.36 * grazeAtten, 0.90 * sharpGain) * fadeF,
+          jitter: 0.22,
+          taperIn: hasForkBase ? 14 : 8,
+          taperOut: 14,
+          heavyLand: !hasForkBase,
+          step: 2.0,
+        });
+        if (chain.maxR >= 4.5 && blurF < 0.48 && litEdge.length >= 2) {
+          addStroke(litEdge, chain.startAt + 48, dur * 0.78, {
+            width: sw(clamp(0.90 + chain.maxR * 0.035, 0.90, 1.32)),
+            tone: Math.max(supportsT1 ? 0.34 * grazeAtten : 0.24 * grazeAtten, 0.48 * sharpGain) * fadeF,
+            jitter: 0.24,
+            taperIn: 14,
+            taperOut: 16,
+            bare: true,
+            step: 2.4,
+          });
+        }
+      }
+      continue;
+    }
+
+    // Secondary branches, tertiaries & leafy shoots: continuous tapered organic graphite line
+    const pts: Point[] = nodes.map((nd, i) => ({
+      x: nd.x,
+      y: nd.y,
+      p: clamp(0.86 - 0.34 * (i / Math.max(1, nodes.length - 1)) + (r() - 0.5) * 0.05, 0.36, 0.94),
+    }));
+
+    const baseWidth = isMedBranch
+      ? sw(clamp(chain.maxR * 1.15, 1.4, 3.0))
+      : sw(clamp(chain.maxR * 1.02, 1.02, 1.9));
+
+    const minTone = (supportsT1 ? 0.60 : supportsT2 ? 0.40 : 0.28) * grazeAtten;
+    const rawTone = (isFineTwig ? 0.80 : 0.86) * (0.42 + 0.58 * cScale) * (1 - blurF * 0.32) * grazeAtten;
+    const toneVal = Math.max(minTone, rawTone) * fadeF;
+
+    addStroke(pts, chain.startAt, dur, {
+      width: baseWidth,
+      tone: toneVal,
+      jitter: isFineTwig ? 0.14 : 0.18,
+      taperIn: 3.5,
+      taperOut: 6.5,
+      heavyLand: isMedBranch && grazeSoft < 0.5,
+      bare: (isFineTwig && !supportsT1) || grazeSoft > 0.5,
+      step: 2.0,
+    });
+  }
+
+  await yieldTask();
+  if (isDead?.()) return null;
+
+  // =========================================================================
+  // SLICE 4: Draw Connected Petioles + Leaves + Velvety Leaf-Silhouette Washes
+  //          (Leaves 640 - 1660 ms, Inner-Blade Tonal Washes 1180 - 2100 ms)
+  // =========================================================================
   const projectLeafPt = (lf: LeafCand, cx: number, cy: number): [number, number] => {
+    const isLocust = lf.tile >= 3 && lf.tile <= 5;
+    const sPivot = isLocust ? 0 : SINUS_V;
+    const sy = cy - sPivot;
     const k = lf.curve;
-    let along = cy;
+    let along = sy;
     let across = 0;
     let sk = 0;
     let ck = 1;
     if (Math.abs(k) > 1e-3) {
-      const ks = k * cy;
+      const ks = k * sy;
       sk = Math.sin(ks);
       ck = Math.cos(ks);
       along = sk / k;
@@ -1121,373 +1302,241 @@ export async function buildDappledSketchAsync(
     return projectPx(wx, wy, wz);
   };
 
-  const sweepKey = (lf: LeafCand) => (lf.cx / w) * 0.62 + (lf.cy / h) * 0.38;
+  const sweepKey = (lf: LeafCand) => (lf.cx / w) * 0.60 + (lf.cy / h) * 0.40;
   tier1.sort((a, b) => sweepKey(a) - sweepKey(b));
   tier2.sort((a, b) => sweepKey(a) - sweepKey(b));
 
-  const leafItems: DappledSketchStroke[] = [];
+  // Queue of exact leaf-silhouette washes to lay in smoothly during Stage 4 (1180 - 2080 ms)
+  const leafWashes: { poly: Pt[]; from: Pt; to: Pt; density: number; ang: number; order: number }[] = [];
 
-  const drawLeaf = (lf: LeafCand, list: DappledSketchStroke[], at: number, detailed: boolean) => {
-    const isLocust = lf.tile >= TILE.locust;
+  const drawLeafWithPetiole = (lf: LeafCand, baseAt: number, detailed: boolean) => {
+    const isLocust = lf.tile >= 3 && lf.tile <= 5;
     const isLinden = lf.tile === TILE.linden;
-    const sharpF = (1 - smoothstep(7, 30, lf.blur) * 0.44) * (1 - globalSoftness * 0.32);
+    const sharpF = (1 - smoothstep(7, 30, lf.blur) * 0.34) * grazeAtten;
+    const petSegs = leafPetioleSegs.get(lf) ?? [];
 
+    let parentArr = baseAt - 55;
+    if (petSegs.length > 0 && petSegs[0].parent >= 0) {
+      const a = segArrival.get(twigKey(lf.instIdx, petSegs[0].parent));
+      if (a !== undefined) parentArr = Math.max(baseAt - 85, a - 12);
+    } else if (lf.parentTwig >= 0) {
+      const a = segArrival.get(twigKey(lf.instIdx, lf.parentTwig));
+      if (a !== undefined) parentArr = Math.max(baseAt - 55, a - 10);
+    }
+
+    const petAt = clamp(parentArr, detailed ? 480 : 720, detailed ? 1400 : 1520);
+    const petDur = detailed ? 54 : 44;
+
+    // 1. Exact curved 3D petiole straight from shoot node -> mid -> blade sinus
+    if (petSegs.length > 0) {
+      const petPts: Point[] = [{ x: petSegs[0].ax, y: petSegs[0].ay, p: 0.88 }];
+      for (let i = 0; i < petSegs.length; i++) {
+        const s = petSegs[i];
+        petPts.push({ x: s.bx, y: s.by, p: i === petSegs.length - 1 ? 0.78 : 0.72 });
+      }
+      const avgPetR = petSegs.reduce((acc, s) => acc + (s.rA + s.rB) * 0.5, 0) / petSegs.length;
+      addStroke(petPts, petAt, petDur, {
+        width: sw(detailed ? clamp(avgPetR * 0.82, 0.96, 1.45) : clamp(avgPetR * 0.72, 0.85, 1.22)),
+        tone: (detailed ? 0.88 : 0.54) * Math.max(0.62, sharpF) * lf.fade,
+        jitter: 0.11,
+        taperIn: 2,
+        taperOut: 3,
+        smooth: true,
+        heavyLand: detailed && grazeSoft < 0.5,
+        bare: !detailed || grazeSoft > 0.5,
+        step: 1.9,
+      });
+    }
+
+    const leafAt = petAt + Math.round(petDur * 0.65);
+
+    // 2. Honey locust pinnate frond (garden tone)
     if (isLocust) {
       const rachis: Point[] = [];
-      for (let i = 0; i <= 7; i++) {
-        const [x, y] = projectLeafPt(lf, 0, i / 7);
-        rachis.push({ x, y, p: 0.78 - 0.3 * (i / 7) });
+      for (let i = 0; i <= 8; i++) {
+        const [x, y] = projectLeafPt(lf, 0, i / 8);
+        rachis.push({ x, y, p: 0.82 - 0.34 * (i / 8) });
       }
-      addStroke(list, rachis, at, detailed ? 105 : 75, {
-        width: sw(detailed ? 1.05 : 0.88),
-        tone: (detailed ? 0.78 : 0.48) * sharpF * lf.fade,
+      addStroke(rachis, leafAt, detailed ? 105 : 75, {
+        width: sw(detailed ? 1.15 : 0.92),
+        tone: (detailed ? 0.84 : 0.52) * sharpF * lf.fade,
         jitter: 0.14,
-        taperIn: 3,
+        taperIn: 2.5,
         taperOut: 6,
         bare: !detailed,
-        step: 2.8,
+        step: 2.2,
       });
-      const pairs = detailed ? 5 : 4;
+      const pairs = detailed ? 6 : 4;
       for (let i = 0; i < pairs; i++) {
-        const cy = 0.16 + (i / (pairs - 1)) * 0.74;
+        const cy = 0.15 + (i / (pairs - 1)) * 0.76;
         const size = 1 - 0.45 * Math.abs(cy - 0.45);
         for (const sgn of [-1, 1]) {
-          const [x0, y0] = projectLeafPt(lf, sgn * 0.03, cy);
+          const [x0, y0] = projectLeafPt(lf, sgn * 0.02, cy);
           const [x1, y1] = projectLeafPt(lf, sgn * 0.24 * size, cy + 0.06);
-          addStroke(list, [{ x: x0, y: y0, p: 0.72 }, { x: x1, y: y1, p: 0.44 }], at + 20 + i * 9, 38, {
-            width: sw(detailed ? 0.95 : 0.8),
-            tone: (detailed ? 0.68 : 0.44) * sharpF * lf.fade,
-            jitter: 0.1,
-            taperIn: 2,
-            taperOut: 3,
-            smooth: false,
-            bare: true,
-            step: 3.0,
-          });
+          addStroke(
+            [
+              { x: x0, y: y0, p: 0.76 },
+              { x: x1, y: y1, p: 0.44 },
+            ],
+            leafAt + 18 + i * 8,
+            36,
+            {
+              width: sw(detailed ? 0.98 : 0.82),
+              tone: (detailed ? 0.74 : 0.48) * sharpF * lf.fade,
+              jitter: 0.1,
+              taperIn: 2,
+              taperOut: 3,
+              smooth: false,
+              bare: true,
+              step: 2.4,
+            },
+          );
         }
       }
       return;
     }
 
-    const variant = lf.tile === TILE.maple2 ? 1 : 0;
+    // 3. Silky 64-point Norway maple (4 organic variants) or littleleaf linden blade contour
+    const variant = mapleVariantOf(lf.tile);
     const rawContour = isLinden
       ? detailed
         ? LINDEN_FULL
-        : LINDEN_GESTURE
+        : LINDEN_SOFT
       : detailed
         ? MAPLE_FULL[variant]
-        : MAPLE_GESTURE[variant];
+        : MAPLE_SOFT[variant];
 
     const flip = r() < 0.5;
-    const contour =
-      detailed && flip
-        ? [...rawContour.slice(0, 3), ...rawContour.slice(3).reverse()]
-        : flip
-          ? [...rawContour].reverse()
-          : rawContour;
-
+    const contour = flip ? [...rawContour].reverse() : rawContour;
     const pts: Point[] = [];
-    // subtle per-leaf organic hand scale wobble so neighboring leaves never feel stamped
     const wobblePh = r() * Math.PI * 2;
     for (let i = 0; i < contour.length; i++) {
       const tp = contour[i];
-      const wMul = i >= 3 ? 1 + 0.035 * Math.sin(i * 0.65 + wobblePh) : 1;
+      const wMul = 1 + 0.022 * Math.sin(i * 0.48 + wobblePh);
       const cx = tp.cx * wMul;
-      const cy = i >= 3 ? 96 / 256 + (tp.cy - 96 / 256) * wMul : tp.cy;
+      const cy = SINUS_V + (tp.cy - SINUS_V) * wMul;
       const [x, y] = projectLeafPt(lf, cx, cy);
-      const pr = clamp(tp.p * (detailed ? 0.94 : 0.74) + (r() - 0.5) * 0.1, 0.32, 0.98);
+      const pr = clamp(tp.p * (detailed ? 0.92 : 0.72) + (r() - 0.5) * 0.07, 0.30, 0.96);
       pts.push({ x, y, p: pr });
     }
 
-    const dur = detailed ? clamp(85 + lf.radPx * 1.8, 90, 165) : clamp(60 + lf.radPx * 1.1, 65, 115);
-    addStroke(list, pts, at, dur, {
-      width: sw(detailed ? clamp(0.95 + lf.radPx * 0.013, 1.0, 1.42) : clamp(0.95 + lf.radPx * 0.01, 0.95, 1.25)),
-      tone: (detailed ? 0.88 : 0.46) * sharpF * lf.fade * (0.9 + r() * 0.2),
-      jitter: detailed ? 0.18 : 0.28,
-      taperIn: detailed ? 3.5 : 8,
-      taperOut: detailed ? 6 : 12,
-      // smooth curves on gestures; crisp sampled points on detailed maple leaves
-      smooth: !detailed,
-      heavyLand: detailed,
-      bare: !detailed,
-      step: detailed ? 2.6 : 3.0,
+    const dur = detailed ? clamp(86 + lf.radPx * 1.65, 90, 165) : clamp(64 + lf.radPx * 1.1, 68, 118);
+    addStroke(pts, leafAt, dur, {
+      width: sw(detailed ? clamp(0.92 + lf.radPx * 0.011, 0.96, 1.34) : clamp(0.86 + lf.radPx * 0.008, 0.88, 1.14)),
+      tone: (detailed ? 0.90 : 0.48) * Math.max(0.58, sharpF) * lf.fade * (0.92 + r() * 0.16),
+      jitter: detailed ? 0.12 : 0.18,
+      taperIn: detailed ? 3 : 6,
+      taperOut: detailed ? 5 : 9,
+      // Catmull-Rom smooth curves through 64 dense points -> silky organic sinuses & crisp lobe points
+      smooth: true,
+      heavyLand: detailed && grazeSoft < 0.5,
+      bare: !detailed || grazeSoft > 0.5,
+      step: detailed ? 1.8 : 2.3,
     });
 
-    // Organic botanical veins & delicate asymmetric inner shadow flicks on crisp foreground maple leaves
-    if (detailed && !isLinden && lf.radPx >= 12) {
-      const veinCount = lf.radPx >= 18 ? 3 : 1;
+    // 4. Delicate curved palmate veins radiating from the exact sinus into the lobes
+    if (!isLinden && lf.radPx >= (detailed ? 11 : 17)) {
+      const veinCount = !detailed ? 1 : lf.radPx >= 24 ? 5 : lf.radPx >= 15.5 ? 3 : 1;
       for (let v = 0; v < veinCount; v++) {
         const [a, m, b] = MAPLE_VEINS[v];
-        const lenK = 0.85 + r() * 0.22;
+        const lenK = 0.86 + r() * 0.20;
         const [x0, y0] = projectLeafPt(lf, a.cx, a.cy);
         const [xm, ym] = projectLeafPt(lf, m.cx * lenK, a.cy + (m.cy - a.cy) * lenK);
         const [x1, y1] = projectLeafPt(lf, b.cx * lenK, a.cy + (b.cy - a.cy) * lenK);
         addStroke(
-          list,
           [
             { x: x0, y: y0, p: a.p },
             { x: xm, y: ym, p: m.p },
             { x: x1, y: y1, p: b.p },
           ],
-          at + Math.round(dur * 0.65) + v * 15,
-          44,
+          leafAt + Math.round(dur * 0.56) + v * 13,
+          40,
           {
-            width: sw(0.8),
-            tone: 0.56 * sharpF * lf.fade,
-            jitter: 0.12,
-            taperIn: 2,
-            taperOut: 5,
+            width: sw(v >= 3 ? 0.66 : 0.76),
+            tone: (detailed ? 0.54 : 0.34) * Math.max(0.62, sharpF) * lf.fade,
+            jitter: 0.09,
+            taperIn: 1.5,
+            taperOut: 4.5,
             bare: true,
-            step: 3.0,
+            step: 2.2,
           },
         );
       }
+    }
 
-      // Delicate asymmetric contour shading tucked along ONE side of the central/side lobe
-      if (lf.radPx >= 14.5 && r() < 0.78) {
-        const side = r() < 0.5 ? 1 : -1;
-        const ticks = lf.radPx >= 22 ? 3 : 2;
-        for (let t = 0; t < ticks; t++) {
-          const u = 0.4 + t * 0.13 + (r() - 0.5) * 0.04;
-          const [x0, y0] = projectLeafPt(lf, side * (0.04 + t * 0.03), u);
-          const [x1, y1] = projectLeafPt(lf, side * (0.24 - t * 0.04), u + 0.09 + (r() - 0.5) * 0.03);
-          addStroke(
-            list,
-            [
-              { x: x0, y: y0, p: 0.66 },
-              { x: x1, y: y1, p: 0.28 },
-            ],
-            at + Math.round(dur * 0.76) + t * 14,
-            34,
-            {
-              width: sw(0.92),
-              tone: 0.42 * sharpF * lf.fade,
-              jitter: 0.14,
-              taperIn: 2,
-              taperOut: 4,
-              smooth: false,
-              bare: true,
-              step: 3.0,
-            },
-          );
-        }
+    // 5. Velvety side-of-pencil graphite tone wash clipped STRICTLY inside the real leaf silhouette!
+    //    Darker inside overlapping clusters (lf.occ), lighter on sunlit solitary leaves -> museum-grade tonal depth
+    //    with ZERO hard-edged cut-out blobs spilling into blank paper!
+    if (!isLinden && lf.radPx >= 11 && (detailed || lf.occ > 0.36)) {
+      const fullContour = MAPLE_FULL[variant];
+      const poly: Pt[] = [];
+      for (let i = 0; i < fullContour.length; i += 2) {
+        const tp = fullContour[i];
+        const [x, y] = projectLeafPt(lf, tp.cx, tp.cy);
+        poly.push({ x, y });
       }
+      // shade naturally from the sunlit upper lobe edge down toward the shaded basal sinus
+      const [sx0, sy0] = projectLeafPt(lf, (r() - 0.5) * 0.35, SINUS_V + 0.48);
+      const [sx1, sy1] = projectLeafPt(lf, (r() - 0.5) * 0.25, SINUS_V - 0.04);
+      const baseDen = detailed ? 0.085 + 0.145 * lf.occ : 0.065 + 0.095 * lf.occ;
+      leafWashes.push({
+        poly,
+        from: { x: sx0, y: sy0 },
+        to: { x: sx1, y: sy1 },
+        density: clamp(baseDen * lf.fade * (0.85 + 0.15 * grazeAtten), 0.06, 0.24),
+        ang: sunAng + (r() - 0.5) * 0.55,
+        order: sweepKey(lf) + (r() - 0.5) * 0.12,
+      });
     }
   };
 
-  // Layer 2: Crisp foreground & silhouette maple leaves (440 ms -> 1440 ms)
+  // Foreground crisp maple leaves (640 - 1500 ms)
   const midT1 = tier1.length >> 1;
   for (let idx = 0; idx < tier1.length; idx++) {
-    if (idx === midT1 && midT1 > 8) {
+    if (idx === midT1 && midT1 > 10) {
       await yieldTask();
       if (isDead?.()) return null;
     }
     const frac = idx / Math.max(1, tier1.length - 1);
-    const at = Math.round(440 + frac * 840 + (r() - 0.5) * 35);
-    drawLeaf(tier1[idx], leafItems, Math.max(380, at), true);
+    const baseAt = 640 + frac * 760 + (r() - 0.5) * 30;
+    drawLeafWithPetiole(tier1[idx], baseAt, true);
   }
 
-  await yieldTask();
-  if (isDead?.()) return null;
-
-  // =========================================================================
-  // SLICE 3b: Tier 2 Softer Curved Mid-Depth Leaf Gestures (820 ms -> 1580 ms)
-  // =========================================================================
-  tier2.forEach((lf, idx) => {
+  // Softer overlapping mid-depth leaves (860 - 1640 ms)
+  for (let idx = 0; idx < tier2.length; idx++) {
     const frac = idx / Math.max(1, tier2.length - 1);
-    const at = Math.round(820 + frac * 640 + (r() - 0.5) * 35);
-    drawLeaf(lf, clusterItems, Math.max(760, at), false);
+    const baseAt = 860 + frac * 680 + (r() - 0.5) * 30;
+    drawLeafWithPetiole(tier2[idx], baseAt, false);
+  }
+
+  // Stage 4 (1180 - 2080 ms): Sweep velvety cotton-paper shading into the drawn maple leaf silhouettes
+  leafWashes.sort((a, b) => a.order - b.order);
+  leafWashes.forEach((lw, idx) => {
+    const frac = idx / Math.max(1, leafWashes.length - 1);
+    const at = 1180 + frac * 680 + r() * 25;
+    addWash(
+      {
+        poly: lw.poly,
+        angle: lw.ang,
+        from: lw.from,
+        to: lw.to,
+        density: lw.density,
+        seed: nextSeed(),
+      },
+      at,
+      195,
+    );
   });
 
-  await yieldTask();
-  if (isDead?.()) return null;
-
-  // =========================================================================
-  // SLICE 4: LAYER 4 — Compact, Sculpted Directional Graphite Hatching
-  //          Interleaved across ALL shadow masses so left, top & right finish
-  //          together before develop starts (980 ms -> 1820 ms)
-  // =========================================================================
-  const hatchItems: DappledSketchStroke[] = [];
-  {
-    let peakOcc = 0;
-    for (let i = 0; i < occMass.length; i++) if (occMass[i] > peakOcc) peakOcc = occMass[i];
-
-    if (peakOcc > 0.24) {
-      const baseAng = ((130 + r() * 12) * Math.PI) / 180;
-      const sunAng = Math.atan2(-kVec[1], kVec[0]);
-      const grazeBlend = smoothstep(0.45, 0.16, light.graze);
-      const normSun = sunAng < 0 ? sunAng + Math.PI : sunAng;
-      const hatchAng = baseAng + (normSun - baseAng) * grazeBlend * 0.72;
-
-      const ux = Math.cos(hatchAng);
-      const uy = Math.sin(hatchAng);
-      const pxN = -uy;
-      const pyN = ux;
-
-      const occThresh = Math.min(0.46, peakOcc * 0.5);
-      const maxClusters = mobile ? 14 : 26;
-      const maxStrokes = mobile ? 60 : 104;
-
-      type HCluster = { x: number; y: number; density: number; count: number; span: number; len: number; order: number };
-      const clusters: HCluster[] = [];
-      const cols = mobile ? 6 : 11;
-      const rows = mobile ? 7 : 5;
-      for (let ry = 0; ry < rows; ry++) {
-        for (let rx = 0; rx < cols; rx++) {
-          const cx = w * ((rx + 0.22 + r() * 0.56) / cols);
-          const cy = h * ((ry + 0.22 + r() * 0.56) / rows);
-          const occ = sampleOcc(occMass, cx, cy);
-          if (occ < occThresh) continue;
-          const relD = clamp((occ - occThresh) / Math.max(0.15, peakOcc - occThresh), 0, 1);
-          // Compact wrist-scale hatching clusters (18-44 px), never long stiff rain spears
-          const unit = Math.min(w, h) * (mobile ? 0.095 : 0.082);
-          clusters.push({
-            x: cx,
-            y: cy,
-            density: relD,
-            count: Math.round(3 + relD * (mobile ? 2.5 : 3.5)),
-            span: unit * (0.55 + 0.55 * relD) * (0.85 + r() * 0.3),
-            len: unit * (0.55 + 0.65 * relD) * (0.85 + r() * 0.3),
-            order: r(),
-          });
-        }
-      }
-
-      // Keep balanced spatial coverage across all shadow clouds (left, top, right, bottom)
-      clusters.sort((a, b) => b.density + (r() - 0.5) * 0.3 - (a.density + (r() - 0.5) * 0.3));
-      const chosen = clusters.slice(0, maxClusters);
-      // Interleave timing across the frame (pseudo-random organic touch-ups) so every shadow mass shades in together
-      chosen.sort((a, b) => a.order - b.order);
-
-      let emitted = 0;
-      const clusterGap = 620 / Math.max(1, chosen.length);
-      chosen.forEach((cl, ci) => {
-        if (emitted >= maxStrokes) return;
-        let at = Math.round(980 + ci * clusterGap + r() * 18);
-        const n = cl.count;
-        for (let k = 0; k < n && emitted < maxStrokes; k++) {
-          const t = n === 1 ? 0 : (k / (n - 1)) * 2 - 1;
-          const off = t * cl.span * 0.5 + (r() - 0.5) * 2.5 * sc;
-          const edgeEnv = 1 - 0.36 * t * t;
-          const alt = k % 2 === 0 ? 0.9 + r() * 0.24 : 0.62 + r() * 0.24;
-          const halfLen = cl.len * 0.5 * edgeEnv * alt;
-          const angJit = (r() - 0.5) * 0.14;
-          const hux = Math.cos(hatchAng + angJit);
-          const huy = Math.sin(hatchAng + angJit);
-          const bx = cl.x + pxN * off;
-          const by = cl.y + pyN * off;
-          const bow = (r() - 0.5) * 3.2 * sc;
-
-          let best: Point[] = [];
-          let cur: Point[] = [];
-          const stepsN = 6;
-          for (let s = 0; s <= stepsN; s++) {
-            const q = s / stepsN;
-            const along = (q - 0.5) * 2 * halfLen;
-            const bOff = bow * 4 * q * (1 - q);
-            const sx = bx + hux * along - huy * bOff;
-            const sy = by + huy * along + hux * bOff;
-            const inFrame = sx >= 5 && sx <= w - 5 && sy >= 5 && sy <= h - 5;
-            const inShade = inFrame && sampleOcc(occMass, sx, sy) >= occThresh * 0.84;
-            if (inShade) {
-              cur.push({ x: sx, y: sy, p: 0.76 - 0.38 * q * q });
-            } else {
-              if (cur.length > best.length) best = cur;
-              cur = [];
-            }
-          }
-          if (cur.length > best.length) best = cur;
-          if (best.length < 3) continue;
-
-          const dur = Math.round(24 + halfLen * 0.85);
-          addStroke(hatchItems, best, at, dur, {
-            width: sw(1.0 + 0.42 * cl.density) * (0.9 + r() * 0.2),
-            tone: (0.34 + 0.34 * cl.density) * (0.88 + r() * 0.24),
-            jitter: 0.16,
-            taperIn: 4,
-            taperOut: 9,
-            bare: true,
-            step: 3.4,
-          });
-          emitted++;
-          at += Math.round(dur * 0.45 + 7 + r() * 7);
-        }
-
-        // subtle short cross-hatch in the densest dark shadow pockets
-        if (cl.density > 0.72 && emitted + 2 < maxStrokes && r() < 0.68) {
-          const crossAng = hatchAng + (r() < 0.5 ? 1 : -1) * (0.45 + r() * 0.12);
-          const cux = Math.cos(crossAng);
-          const cuy = Math.sin(crossAng);
-          const cpx = -cuy;
-          const cpy = cux;
-          for (let k = 0; k < 3 && emitted < maxStrokes; k++) {
-            const off = (k - 1) * 6.5 * sc + (r() - 0.5) * 2 * sc;
-            const hl = cl.len * 0.36 * (0.8 + r() * 0.32);
-            const sx0 = cl.x + cpx * off - cux * hl;
-            const sy0 = cl.y + cpy * off - cuy * hl;
-            const sx1 = cl.x + cpx * off + cux * hl;
-            const sy1 = cl.y + cpy * off + cuy * hl;
-            if (
-              sx0 < 6 || sx0 > w - 6 || sy0 < 6 || sy0 > h - 6 ||
-              sx1 < 6 || sx1 > w - 6 || sy1 < 6 || sy1 > h - 6 ||
-              sampleOcc(occMass, (sx0 + sx1) * 0.5, (sy0 + sy1) * 0.5) < occThresh * 1.12
-            ) continue;
-            addStroke(
-              hatchItems,
-              [
-                { x: sx0, y: sy0, p: 0.68 },
-                { x: (sx0 + sx1) * 0.5, y: (sy0 + sy1) * 0.5, p: 0.56 },
-                { x: sx1, y: sy1, p: 0.34 },
-              ],
-              at + 20 + k * 18,
-              40,
-              {
-                width: sw(1.05),
-                tone: 0.4 + 0.18 * cl.density,
-                jitter: 0.14,
-                taperIn: 3,
-                taperOut: 7,
-                bare: true,
-                step: 3.4,
-              },
-            );
-            emitted++;
-          }
-        }
-      });
-    }
+  let totalDuration = 2050;
+  for (const s of strokes) {
+    const end = s.step.at + s.step.dur;
+    if (end > totalDuration) totalDuration = end;
+  }
+  for (const ws of washes) {
+    const end = ws.step.at + ws.step.dur;
+    if (end > totalDuration) totalDuration = end;
   }
 
-  const makeLayer = (
-    id: string,
-    items: DappledSketchStroke[],
-    tooth?: DappledSketchLayer["tooth"],
-  ): DappledSketchLayer | null => {
-    if (!items.length) return null;
-    let box: Box = { x: 0, y: 0, w: 0, h: 0 };
-    for (const it of items) box = unionBox(box, it.box);
-    const x0 = Math.max(-16, box.x);
-    const y0 = Math.max(-16, box.y);
-    const x1 = Math.min(w + 16, box.x + box.w);
-    const y1 = Math.min(h + 16, box.y + box.h);
-    const clamped: Box = { x: x0, y: y0, w: Math.max(2, x1 - x0), h: Math.max(2, y1 - y0) };
-    return { id, box: clamped, items, ...(tooth ? { tooth } : {}) };
-  };
-
-  const midL = leafItems.length >> 1;
-  const layers = [
-    makeLayer("limbs", limbItems),
-    makeLayer("branches", branchItems),
-    makeLayer("leavesA", leafItems.slice(0, midL)),
-    makeLayer("leavesB", leafItems.slice(midL)),
-    makeLayer("clusters", clusterItems, SOFT_TOOTH),
-    makeLayer("hatching", hatchItems, SOFT_TOOTH),
-  ].filter((l): l is DappledSketchLayer => l !== null);
-
-  const totalDuration = layers.reduce(
-    (max, l) => l.items.reduce((m, it) => Math.max(m, it.step.at + it.step.dur), max),
-    1800,
-  );
-
-  return { width: w, height: h, layers, totalDuration, phase: light.phase, ink };
+  return { width: w, height: h, strokes, washes, totalDuration, phase: light.phase, ink };
 }

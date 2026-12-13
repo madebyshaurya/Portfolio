@@ -28,7 +28,7 @@
 //
 // The light itself (colour, strength, exposure) comes from sky.ts.
 
-import { ATLAS_COLS, ATLAS_ROWS, buildCanopy, CANOPY, drawAtlas, STRIDE, type Canopy } from "./canopy";
+import { ATLAS_COLS, ATLAS_ROWS, buildCanopy, CANOPY, drawAtlas, SINUS_V, STRIDE, type Canopy } from "./canopy";
 import { CAR_TINT, GARDEN_GRADE, GLARE, GLASS, LAMP, lampPos, lightAt, MESOPIC, SCOTOPIC_TINT, TONES, type Light, type RGB, type Tone, type Vec3 } from "./sky";
 
 export type SceneOptions = {
@@ -53,6 +53,8 @@ export type Scene = {
   redraw(): void;
   /** CSS pixel size of the box */
   resize(w: number, h: number): void;
+  /** tactile pointer breeze pulse in normalized box coords (-0.5..0.5) */
+  gust(nx: number, ny: number, vx: number, vy: number, radial?: number): void;
   dispose(): void;
 };
 
@@ -89,7 +91,7 @@ const MOTES = 48;
 /** strip segments along each leaf (fronds bend) */
 const LEAF_SEGS = 4;
 
-const WIND_GLSL = /* glsl */ `
+const WIND_NOISE_GLSL = /* glsl */ `
 uniform float u_time;
 float h11(float p) { p = fract(p * 0.1031); p *= p + 33.33; p *= p + p; return fract(p); }
 float vn(float x) { float i = floor(x); float f = fract(x); float u = f * f * (3.0 - 2.0 * f); return mix(h11(i), h11(i + 1.0), u) * 2.0 - 1.0; }
@@ -102,31 +104,6 @@ float wind(vec3 p) {
   float swell = 0.5 + 0.5 * fbm3(t * 0.037 + 3.1);
   float g = max(0.0, fbm3(t * 0.15 + 7.3) - 0.1);
   return 0.28 + 0.5 * swell + 3.4 * g * g;
-}
-// rotate a 3D point about an ancestor pivot: steady bend with wind pressure
-// (~w^2) plus oscillation near the member's natural frequency, plus gentle
-// out-of-plane sway. Because rotation is purely a function of the pivot, child
-// and parent always agree identically at their shared joint.
-vec3 rotPivot(vec3 P, vec4 piv, float tq, float f, float amp) {
-  if (piv.w == 0.0) return P;
-  float w = wind(piv.xyz);
-  float osc = fbm3(u_time * f + piv.w * 173.0);
-  float a = amp * (tq * 0.65 * w * w + osc * w);
-  float az = amp * 0.36 * fbm3(u_time * (f * 0.83) + piv.w * 91.0 + 13.7) * w;
-  vec3 d = P - piv.xyz;
-  float sa = sin(a), ca = cos(a);
-  d.xy = vec2(ca * d.x - sa * d.y, sa * d.x + ca * d.y);
-  float sz = sin(az), cz = cos(az);
-  d.xz = vec2(cz * d.x - sz * d.z, sz * d.x + cz * d.z);
-  return piv.xyz + d;
-}
-// apply nested 3D rotations from innermost child (twig) out to primary bough
-vec3 displace(vec3 P, vec4 p0, vec4 p1, vec4 p2, vec4 p3, vec4 tq) {
-  P = rotPivot(P, p3, tq.w, 1.75, 0.13);
-  P = rotPivot(P, p2, tq.z, 1.05, 0.082);
-  P = rotPivot(P, p1, tq.y, 0.52, 0.040);
-  P = rotPivot(P, p0, tq.x, 0.24, 0.014);
-  return P;
 }
 `;
 
@@ -149,6 +126,51 @@ float pointFade(float z) {
   float D = u_point.z;
   float f = 1.0 - smoothstep(D - 2.0, D - 0.85, z);
   return mix(1.0, f, u_ptW);
+}
+`;
+
+const DISPLACE_GLSL = /* glsl */ `
+uniform vec4 u_gust;       // wall x, y, smoothed directional impulse x, y
+uniform vec4 u_gustP;      // directional amp, radial click puff amp, ripple radius (m), 0
+// localized breeze disturbance evaluated at the element's wall-projected shadow
+vec2 gustAt(vec3 p) {
+  if (u_gustP.x < 0.001 && u_gustP.y < 0.001) return vec2(0.0);
+  vec2 dp = project(p) - u_gust.xy;
+  float d = length(dp);
+  float fall = exp(-d * d / 0.28);
+  vec2 g = u_gust.zw * (u_gustP.x * fall);
+  if (u_gustP.y > 0.001) {
+    float ring = exp(-pow((d - u_gustP.z) / 0.26, 2.0));
+    vec2 outDir = d > 1e-3 ? dp / d : vec2(0.0, 1.0);
+    g += outDir * (u_gustP.y * ring);
+  }
+  return g;
+}
+// rotate a 3D point about an ancestor pivot: steady bend with wind pressure
+// (~w^2) plus oscillation near the member's natural frequency, plus gentle
+// out-of-plane sway and optional pointer breeze. Because rotation is purely
+// a function of the pivot, child and parent always agree identically at their shared joint.
+vec3 rotPivot(vec3 P, vec4 piv, float tq, float f, float amp, float gustGain) {
+  if (piv.w == 0.0) return P;
+  float w = wind(piv.xyz);
+  float osc = fbm3(u_time * f + piv.w * 173.0);
+  vec2 g = gustAt(piv.xyz) * gustGain;
+  float a = amp * (tq * 0.65 * w * w + osc * w) + (g.x * 0.82 - g.y * 0.45);
+  float az = amp * 0.36 * fbm3(u_time * (f * 0.83) + piv.w * 91.0 + 13.7) * w + (g.y * 0.55 + g.x * 0.28);
+  vec3 d = P - piv.xyz;
+  float sa = sin(a), ca = cos(a);
+  d.xy = vec2(ca * d.x - sa * d.y, sa * d.x + ca * d.y);
+  float sz = sin(az), cz = cos(az);
+  d.xz = vec2(cz * d.x - sz * d.z, sz * d.x + cz * d.z);
+  return piv.xyz + d;
+}
+// apply nested 3D rotations from innermost child (twig) out to primary bough
+vec3 displace(vec3 P, vec4 p0, vec4 p1, vec4 p2, vec4 p3, vec4 tq) {
+  P = rotPivot(P, p3, tq.w, 1.75, 0.13, 0.22);
+  P = rotPivot(P, p2, tq.z, 1.05, 0.082, 0.13);
+  P = rotPivot(P, p1, tq.y, 0.52, 0.040, 0.055);
+  P = rotPivot(P, p0, tq.x, 0.24, 0.014, 0.016);
+  return P;
 }
 `;
 
@@ -210,7 +232,7 @@ vec4 xformPiv(vec4 piv) {
 const LEAF_VS = /* glsl */ `#version 300 es
 precision highp float;
 layout(location = 0) in vec2 a_corner; // x -0.5..0.5 across, y 0..1 along
-layout(location = 1) in vec4 a_g0;     // base.xyz, angle
+layout(location = 1) in vec4 a_g0;     // base.xyz (sinus for maple/linden, rachis root for locust), angle
 layout(location = 2) in vec4 a_g1;     // length, width, pitch, roll
 layout(location = 3) in vec4 a_g2;     // tile, curvature, stiffness, 0
 layout(location = 4) in vec4 a_p0;
@@ -218,9 +240,10 @@ layout(location = 5) in vec4 a_p1;
 layout(location = 6) in vec4 a_p2;
 layout(location = 7) in vec4 a_p3;
 layout(location = 8) in vec4 a_tq;
-${WIND_GLSL}
+${WIND_NOISE_GLSL}
 ${TREE_XFORM_GLSL}
 ${PROJECT_GLSL}
+${DISPLACE_GLSL}
 uniform float u_treeClear; // this placement's crown clearance from the wall (0: unpruned)
 out vec2 v_uv;
 out float v_z;
@@ -236,14 +259,18 @@ void main() {
     return;
   }
   float w = wind(rest);
-  // flutter about the petiole base (vanishes at s=0, W=0 so petiole stays locked to twig);
+  vec2 lg = gustAt(rest);
+  float lgMag = length(lg);
+  // flutter about the sinus / petiole tip (vanishes at s=0, W=0 so blade stays locked to 3D petiole);
   // keep roll bounded so broad blades never collapse into edge-on hairline spikes
-  float twist = 0.16 * w * fbm3(u_time * 3.1 + seed * 311.0);
-  float roll = clamp(a_g1.w + 0.36 * w * fbm3(u_time * 4.3 + seed * 517.0), -0.82, 0.82);
+  float twist = (0.16 * w + 0.36 * lgMag) * fbm3(u_time * 3.1 + seed * 311.0) + 0.20 * lg.x;
+  float roll = clamp(a_g1.w + (0.36 * w + 0.42 * lgMag) * fbm3(u_time * 4.3 + seed * 517.0) + 0.16 * lg.y, -0.82, 0.82);
   float ang = a_g0.w + twist;
   // honey locust fronds flex along their rachis as air works them
-  float k = a_g2.y + a_g2.z * 0.55 * w * fbm3(u_time * 1.7 + seed * 71.0);
-  float s = a_corner.y;
+  float k = a_g2.y + a_g2.z * (0.55 * w + 0.65 * lgMag) * fbm3(u_time * 1.7 + seed * 71.0);
+  bool isLocust = a_g2.x >= 2.5 && a_g2.x < 5.5;
+  float sPivot = isLocust ? 0.0 : ${SINUS_V.toFixed(7)};
+  float s = a_corner.y - sPivot;
   float ks = k * s;
   float along = abs(k) < 1e-3 ? s : sin(ks) / k;
   float across = abs(k) < 1e-3 ? 0.0 : (1.0 - cos(ks)) / k;
@@ -288,18 +315,20 @@ precision highp float;
 layout(location = 0) in vec2 a_corner; // s 0..1 along, t -1..1 across
 layout(location = 1) in vec4 a_g0;     // A.xyz, widthA
 layout(location = 2) in vec4 a_g1;     // B.xyz, widthB
-layout(location = 3) in vec4 a_g2;     // unused
+layout(location = 3) in vec4 a_g2;     // order (0..5), 0, 0, 0
 layout(location = 4) in vec4 a_p0;
 layout(location = 5) in vec4 a_p1;
 layout(location = 6) in vec4 a_p2;
 layout(location = 7) in vec4 a_p3;
 layout(location = 8) in vec4 a_tq;
-${WIND_GLSL}
+${WIND_NOISE_GLSL}
 ${TREE_XFORM_GLSL}
 ${PROJECT_GLSL}
+${DISPLACE_GLSL}
 uniform float u_texel; // metres per occlusion texel
 uniform mat2 u_penJ;   // wall-projection Jacobian of the light's angular radius
 uniform float u_penD;  // >0 for point light (distance D out from wall), 0 for parallel
+uniform float u_treeClear; // placement crown clearance from the wall (prunes overhanging petioles)
 out vec2 v_pos;        // wall metres in segment-local coords (along, across)
 out float v_z;
 out float v_fade;
@@ -307,13 +336,20 @@ flat out float v_len;
 flat out float v_rA;
 flat out float v_rB;
 flat out float v_jPerp;
+flat out float v_order;
 void main() {
+  vec3 wA = xformPos(a_g0.xyz);
+  vec3 wB = xformPos(a_g1.xyz);
+  if (a_g2.x > 4.5 && u_treeClear > 0.0 && max(wA.z, wB.z) < u_treeClear - 0.25) {
+    gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+    return;
+  }
   vec4 p0 = xformPiv(a_p0);
   vec4 p1 = xformPiv(a_p1);
   vec4 p2 = xformPiv(a_p2);
   vec4 p3 = xformPiv(a_p3);
-  vec3 A = displace(xformPos(a_g0.xyz), p0, p1, p2, p3, a_tq);
-  vec3 B = displace(xformPos(a_g1.xyz), p0, p1, p2, p3, a_tq);
+  vec3 A = displace(wA, p0, p1, p2, p3, a_tq);
+  vec3 B = displace(wB, p0, p1, p2, p3, a_tq);
   float zA = max(A.z, 0.06);
   float zB = max(B.z, 0.06);
   float fA = pointFade(zA);
@@ -349,6 +385,7 @@ void main() {
   v_rA = rA;
   v_rB = rB;
   v_jPerp = jPerp;
+  v_order = a_g2.x;
   float s = clamp(along / max(len, 1e-5), 0.0, 1.0);
   v_z = mix(zA, zB, s);
   v_fade = mix(fA, fB, s);
@@ -369,6 +406,7 @@ flat in float v_len;
 flat in float v_rA;
 flat in float v_rB;
 flat in float v_jPerp;
+flat in float v_order;
 out vec4 o;
 
 float penAt(float z) {
@@ -386,12 +424,14 @@ float twigOcc(float dist, float rad, float b) {
 }
 
 // Per-channel pre-blur half-width: supplies any penumbra missing when channel i
-// blurs less than this twig's true depth (or is unblurred), and keeps thin
-// twigs wide enough that the Vogel disc never beads or ghosts them.
+// blurs less than this twig's true depth (or is unblurred), without over-blurring
+// fine shoots and petioles that the light pass's Vogel disc already convolves.
 float chanBlur(float pTrue, float dChan, float chanOn) {
   float pChan = chanOn > 0.5 ? penAt(dChan) : 0.0;
   float pDef = sqrt(max(0.0, pTrue * pTrue - pChan * pChan));
-  float bMin = chanOn > 0.5 ? 0.55 * pTrue : 1.35 * pTrue;
+  float bMin = chanOn > 0.5
+    ? (v_order > 3.5 ? 0.22 * pTrue : 0.34 * pTrue)
+    : (v_order > 3.5 ? 1.05 * pTrue : 1.22 * pTrue);
   return clamp(max(max(0.85 * u_texel, pDef), bMin), 0.85 * u_texel, 14.0 * u_texel);
 }
 
@@ -404,6 +444,11 @@ void main() {
   // exact tapered capsule distance: smooth rounded joints at every fork and bend
   float s = clamp(v_pos.x / max(v_len, 1e-5), 0.0, 1.0);
   float rad = mix(v_rA, v_rB, s);
+  // keep near/mid shoots and petioles optically continuous right into every leaf blade
+  if (v_order > 3.5) {
+    float floorR = mix(1.06 * u_texel, 0.58 * u_texel, smoothstep(0.5, 2.8, v_z));
+    rad = max(rad, floorR);
+  }
   float dist = length(vec2(v_pos.x - s * v_len, v_pos.y));
   float pTrue = penAt(v_z);
   float z = max(v_z, 0.05);
@@ -665,8 +710,12 @@ void main() {
   float visU = (1.0 - hu.x) * (1.0 - hu.y) * (1.0 - hu.z) * (1.0 - hu.w);
   float skyVis = mix(visU, visD, u_dome);
   float up = v_uv.y;
+  float tLum = dot(T, vec3(0.2126, 0.7152, 0.0722));
+  // delicate warm translucent sunlit-edge scatter where direct sun grazes maple leaf margins
+  float rim = 4.0 * tLum * (1.0 - tLum);
+  vec3 sunEdge = u_direct * vec3(1.12, 0.96, 0.54) * (0.045 * rim * rim * fall * (1.0 - u_point.w));
   vec3 skyE = u_sky * ((1.0 - u_dome) * visU + u_dome * visD * u_domeTint);
-  vec3 E = u_direct * T * fall + skyE * (1.06 - 0.14 * up) + u_bounce * (1.12 - 0.24 * up) + u_fill * (1.4 - skyVis);
+  vec3 E = u_direct * T * fall + sunEdge + skyE * (1.06 - 0.14 * up) + u_bounce * (1.12 - 0.24 * up) + u_fill * (1.4 - skyVis);
   // in soft light (open shade, a sun too faint against the sky to cast much)
   // the eye settles on the wall as it is, crown and all, not on a sunlit
   // patch: the crown's even dimming lifts back out and the wall reads pale
@@ -697,8 +746,12 @@ void main() {
     E += u_car * Tc * Ec;
   }
 
-  // matte plaster: low, broad unevenness in the albedo
-  float plaster = 1.0 + 0.035 * (vn2(wall * 9.0) - 0.5) + 0.02 * (vn2(wall * 31.0 + 7.0) - 0.5);
+  // tactile matte limewash plaster: broad trowel movement + fine mineral micro-grain,
+  // caught most subtly where direct sunlight grazes the wall
+  float trowel = 0.030 * (vn2(wall * vec2(7.5, 10.5)) - 0.5)
+               + 0.020 * (vn2(wall * 26.0 + 7.0) - 0.5)
+               + 0.015 * (vn2(wall * 82.0 + 19.3) - 0.5);
+  float plaster = 1.0 + trowel * (0.72 + 0.48 * tLum);
   vec3 c = u_albedo * plaster * E;
 
   // lens falloff (cos^4 over a ~35 deg field)
@@ -731,7 +784,7 @@ void main() {
 // footprint), so they wink on and off as they drift through the beams.
 const MOTE_VS = /* glsl */ `#version 300 es
 precision highp float;
-${WIND_GLSL}
+${WIND_NOISE_GLSL}
 uniform sampler2D u_occ;
 uniform vec4 u_occRect;
 uniform vec4 u_viewRect;
@@ -739,6 +792,8 @@ uniform vec2 u_proj;
 uniform vec3 u_mote;
 uniform float u_px;
 uniform float u_nearD;
+uniform vec4 u_gust;
+uniform vec4 u_gustP;
 out vec3 v_col;
 vec3 h3(float n) { return fract(sin(vec3(n * 12.9898, n * 78.233, n * 37.719)) * 43758.5453); }
 void main() {
@@ -751,6 +806,10 @@ void main() {
   float x = h.x * span.x + t * (0.015 + 0.02 * h2.x) * wv + 0.05 * fbm3(t * 0.11 + id * 3.7);
   float y = h.y * span.y + t * (0.004 + 0.004 * h2.y) + 0.04 * fbm3(t * 0.09 + id * 5.3);
   vec2 p = mod(vec2(x, y), span) - 0.5 * span;
+  if (u_gustP.x > 0.001) {
+    vec2 dp = p - u_gust.xy;
+    p += u_gust.zw * (0.06 * u_gustP.x * exp(-dot(dp, dp) / 0.32));
+  }
   float d = 0.15 + 0.75 * h.z + 0.05 * fbm3(t * 0.07 + id);
   vec2 foot = p - d * u_proj;
   vec4 oc = textureLod(u_occ, (foot - u_occRect.xy) / u_occRect.zw, 1.0);
@@ -801,7 +860,7 @@ function locs<T extends string>(gl: WebGL2RenderingContext, p: WebGLProgram, nam
   return Object.fromEntries(names.map((n) => [n, gl.getUniformLocation(p, n)])) as Record<T, WebGLUniformLocation | null>;
 }
 
-const OCC_U = ["u_time", "u_proj", "u_point", "u_ptW", "u_occRect", "u_texel", "u_atlas", "u_k", "u_logDepth", "u_penJ", "u_penD", "u_depths", "u_chanOn", "u_treePos", "u_treeX", "u_treeSeed", "u_treeClear", "u_splitVar"] as const;
+const OCC_U = ["u_time", "u_proj", "u_point", "u_ptW", "u_occRect", "u_texel", "u_atlas", "u_k", "u_logDepth", "u_penJ", "u_penD", "u_depths", "u_chanOn", "u_treePos", "u_treeX", "u_treeSeed", "u_treeClear", "u_splitVar", "u_gust", "u_gustP"] as const;
 const BIRD_U = ["u_proj", "u_occRect", "u_bird", "u_birdB"] as const;
 const LIGHT_U = [
   "u_occ", "u_occCar", "u_occRect", "u_occTexel", "u_viewRect", "u_K", "u_lod", "u_on", "u_fade", "u_an", "u_gMaj", "u_gMin", "u_layerOn", "u_key", "u_skyHide",
@@ -809,7 +868,7 @@ const LIGHT_U = [
   "u_point", "u_direct", "u_sky", "u_bounce", "u_fill", "u_albedo", "u_tau", "u_tauG", "u_glare", "u_scotTint",
   "u_mesopic", "u_lvScale", "u_grade", "u_frame", "u_debug", "u_carOn", "u_carPos", "u_carHead", "u_car", "u_carPair", "u_carLod",
 ] as const;
-const MOTE_U = ["u_time", "u_occ", "u_occRect", "u_viewRect", "u_proj", "u_mote", "u_px", "u_nearD"] as const;
+const MOTE_U = ["u_time", "u_occ", "u_occRect", "u_viewRect", "u_proj", "u_mote", "u_px", "u_nearD", "u_gust", "u_gustP"] as const;
 
 const cross = (a: Vec3, b: Vec3): Vec3 => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
 const normalize = (a: Vec3): Vec3 => {
@@ -1434,6 +1493,18 @@ function finishScene(
   let startT = -1;
   let frame = 0;
 
+  // tactile pointer breeze state: critically-damped decay back to natural wind over ~1.8 s
+  let gustX = 0;
+  let gustY = 0;
+  let gustDx = 0;
+  let gustDy = 0;
+  let gustVx = 0;
+  let gustVy = 0;
+  let gustAmp = 0;
+  let gustRadAmp = 0;
+  let gustRadR = 0;
+  let lastDrawNow = 0;
+
   const occlusion = (
     fb: WebGLFramebuffer | null,
     time: number,
@@ -1467,6 +1538,8 @@ function finishScene(
       gl.uniform1f(uTwig.u_penD, pD);
       gl.uniform4fv(uTwig.u_chanOn, chOn);
       gl.uniform1f(uTwig.u_splitVar, split);
+      gl.uniform4f(uTwig.u_gust, gustX, gustY, gustDx, gustDy);
+      gl.uniform4f(uTwig.u_gustP, gustAmp, gustRadAmp, gustRadR, 0);
       let bound = -1;
       for (let i = 0; i < instances.length; i++) {
         if (!vis[i]) continue;
@@ -1474,6 +1547,7 @@ function finishScene(
         gl.uniform3f(uTwig.u_treePos, inst.base[0], inst.base[1], inst.base[2]);
         gl.uniform4f(uTwig.u_treeX, inst.cosY, inst.sinY, inst.mirror, inst.scale);
         gl.uniform1f(uTwig.u_treeSeed, inst.seedOff);
+        gl.uniform1f(uTwig.u_treeClear, inst.clear);
         if (inst.template !== bound) {
           bound = inst.template;
           gl.bindVertexArray(twigs.vaos[bound].vao);
@@ -1491,6 +1565,8 @@ function finishScene(
       gl.uniform4fv(uLeaf.u_point, pt);
       gl.uniform1f(uLeaf.u_ptW, w);
       gl.uniform1f(uLeaf.u_splitVar, split);
+      gl.uniform4f(uLeaf.u_gust, gustX, gustY, gustDx, gustDy);
+      gl.uniform4f(uLeaf.u_gustP, gustAmp, gustRadAmp, gustRadR, 0);
       let bound = -1;
       for (let i = 0; i < instances.length; i++) {
         if (!vis[i]) continue;
@@ -1518,6 +1594,30 @@ function finishScene(
   };
 
   const draw = (now: number) => {
+    const dt = lastDrawNow ? Math.min(0.1, Math.max(0, (now - lastDrawNow) / 1000)) : 0;
+    lastDrawNow = now;
+    if (!opts.still && (gustAmp > 0 || gustRadAmp > 0)) {
+      const follow = 1 - Math.exp(-dt * 9.5);
+      const decay = Math.exp(-dt * 2.15);
+      gustDx += (gustVx - gustDx) * follow;
+      gustDy += (gustVy - gustDy) * follow;
+      gustVx *= decay;
+      gustVy *= decay;
+      gustAmp *= Math.exp(-dt * 1.95);
+      if (gustAmp < 0.002) {
+        gustAmp = 0;
+        gustDx = 0;
+        gustDy = 0;
+        gustVx = 0;
+        gustVy = 0;
+      }
+      if (gustRadAmp > 0.002) {
+        gustRadR += dt * 0.78;
+        gustRadAmp *= Math.exp(-dt * 2.2);
+      } else {
+        gustRadAmp = 0;
+      }
+    }
     const c = opts.clock();
     if (!light || Math.abs(c - lightClock) >= 500 || (light.lampOn > 0 && light.lampOn < 1)) {
       light = lightAt(c, tone);
@@ -1574,6 +1674,8 @@ function finishScene(
     if (moteOn && !opts.debug) {
       gl.useProgram(moteProg);
       gl.uniform1f(uMote.u_time, time);
+      gl.uniform4f(uMote.u_gust, gustX, gustY, gustDx, gustDy);
+      gl.uniform4f(uMote.u_gustP, gustAmp, gustRadAmp, gustRadR, 0);
       gl.enable(gl.BLEND);
       gl.blendFunc(gl.ONE, gl.ONE);
       gl.drawArrays(gl.POINTS, 0, MOTES);
@@ -1656,6 +1758,32 @@ function finishScene(
       allocate(w, h);
       dirty = true;
       if (!running) renderStill();
+    },
+    gust(nx, ny, vx, vy, radial = 0) {
+      if (opts.still || lost || !running) return;
+      const wx = nx * viewW;
+      const wy = -ny * viewH;
+      if (gustAmp < 0.05) {
+        gustX = wx;
+        gustY = wy;
+      } else {
+        gustX += (wx - gustX) * 0.45;
+        gustY += (wy - gustY) * 0.45;
+      }
+      const speed = Math.hypot(vx, vy);
+      if (speed > 0.001) {
+        const cap = Math.min(1.3, speed);
+        const s = cap / speed;
+        gustVx = Math.max(-1.4, Math.min(1.4, gustVx * 0.55 + vx * s * 0.72));
+        gustVy = Math.max(-1.4, Math.min(1.4, gustVy * 0.55 - vy * s * 0.72));
+        gustAmp = Math.min(1.25, Math.max(gustAmp, Math.min(1.1, cap * 0.85)));
+      }
+      if (radial > 0) {
+        gustX = wx;
+        gustY = wy;
+        gustRadAmp = Math.min(1.05, Math.max(gustRadAmp, radial));
+        gustRadR = 0.08;
+      }
     },
     dispose() {
       window.clearTimeout(timer);

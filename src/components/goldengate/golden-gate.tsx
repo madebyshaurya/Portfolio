@@ -63,6 +63,7 @@ export function GoldenGate({ look = "paint", className = "" }: GoldenGateProps) 
     sketchReady: false,
     sketchDone: false,
     developing: false,
+    developed: false,
     reduced: false,
     unmountTimer: 0,
   });
@@ -74,6 +75,7 @@ export function GoldenGate({ look = "paint", className = "" }: GoldenGateProps) 
     setPhase("developing");
     window.clearTimeout(g.unmountTimer);
     g.unmountTimer = window.setTimeout(() => {
+      g.developed = true;
       setPhase("developed");
     }, g.reduced ? 260 : UNMOUNT_DELAY_MS);
   }, []);
@@ -178,6 +180,7 @@ export function GoldenGate({ look = "paint", className = "" }: GoldenGateProps) 
       window.clearTimeout(gates.unmountTimer);
       gates.firstFrame = false;
       gates.developing = false;
+      gates.developed = false;
       gates.sketchReady = true;
       setSketchInstant(true);
       setPhase("sketch");
@@ -213,6 +216,8 @@ export function GoldenGate({ look = "paint", className = "" }: GoldenGateProps) 
         if (visible) {
           startSketch();
           scheduleLoad(true);
+        } else {
+          r?.setPointer(0, 0, false);
         }
         sync();
       },
@@ -234,6 +239,33 @@ export function GoldenGate({ look = "paint", className = "" }: GoldenGateProps) 
     });
     ro.observe(el);
 
+    // subtle overlook micro-interactions (engaged only once developed, zero work while pointer is idle)
+    const normCoords = (e: MouseEvent | PointerEvent) => {
+      const rect = el.getBoundingClientRect();
+      if (rect.width < 2 || rect.height < 2) return null;
+      const nx = ((e.clientX - rect.left) / rect.width) * 2 - 1;
+      const ny = 1 - ((e.clientY - rect.top) / rect.height) * 2;
+      return [nx, ny] as const;
+    };
+    const onPointerMove = (e: PointerEvent) => {
+      if (e.pointerType === "touch" || !r || !gates.developed || gates.reduced || !onScreen) return;
+      const c = normCoords(e);
+      if (c) r.setPointer(c[0], c[1], true);
+    };
+    const onPointerLeave = () => {
+      r?.setPointer(0, 0, false);
+    };
+    const onClick = (e: MouseEvent) => {
+      if (!r || !gates.developed || gates.reduced || !onScreen) return;
+      if (e.target !== el && e.target !== canvas) return;
+      const c = normCoords(e);
+      if (c) r.triggerEvent(c[0], c[1]);
+    };
+    el.addEventListener("pointermove", onPointerMove, { passive: true });
+    el.addEventListener("pointerleave", onPointerLeave, { passive: true });
+    el.addEventListener("pointercancel", onPointerLeave, { passive: true });
+    el.addEventListener("click", onClick);
+
     document.addEventListener("visibilitychange", sync);
     reduce.addEventListener("change", sync);
 
@@ -243,6 +275,10 @@ export function GoldenGate({ look = "paint", className = "" }: GoldenGateProps) 
       near.disconnect();
       seen.disconnect();
       ro.disconnect();
+      el.removeEventListener("pointermove", onPointerMove);
+      el.removeEventListener("pointerleave", onPointerLeave);
+      el.removeEventListener("pointercancel", onPointerLeave);
+      el.removeEventListener("click", onClick);
       canvas.removeEventListener("webglcontextlost", lost);
       canvas.removeEventListener("webglcontextrestored", restored);
       document.removeEventListener("visibilitychange", sync);
@@ -257,7 +293,7 @@ export function GoldenGate({ look = "paint", className = "" }: GoldenGateProps) 
 
   return (
     // data-phase lets things laid over the scene (the colophon's "?") know whether it's paper or photograph underneath
-    <div ref={box} aria-hidden data-phase={phase} className={`overflow-hidden bg-white ${className}`}>
+    <div ref={box} aria-hidden data-phase={phase} className={`cursor-default overflow-hidden bg-white ${className}`}>
       {showSketch && (
         <GoldenGateSketch
           width={size.w}

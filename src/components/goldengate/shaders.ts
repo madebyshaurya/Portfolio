@@ -140,10 +140,16 @@ void main() {
   vec3 c = scatter(v, uSunDir, uSunE, uMsSun);
   if (uMoonE.g > 0.0) c += scatter(v, uMoonDir, uMoonE, uMsMoon);
   c += uTwi * twilightShape(v, uSunDir);
-  // the cities' glow on the night sky: strongest low over San Francisco and Oakland (bearings ~90-110)
+  // subtle cool periwinkle-azure high-altitude ozone lift when the sun is low,
+  // giving sunset & sunrise skies a natural peach-horizon-to-lavender-zenith gradient
+  float lowSun = smoothstep(-0.04, 0.05, uSunDir.z) * smoothstep(0.24, 0.06, uSunDir.z);
+  float highDome = smoothstep(0.05, 0.30, e);
+  c *= mix(vec3(1.0), vec3(0.90, 0.95, 1.18), lowSun * highDome * 0.75);
+  // the cities' glow on the night sky: warm amber-mauve low over SF and Oakland,
+  // transitioning rapidly into velvety deep midnight indigo-navy overhead
   float toward = 0.5 + 0.5 * cos(b - 1.75);
-  vec3 tint = mix(vec3(1.05, 0.86, 0.7), vec3(0.72, 0.84, 1.12), smoothstep(0.02, 0.45, e));
-  c += uGlow.g * tint * (0.25 + 0.75 * toward * toward) * (0.3 + 0.7 * exp(-e / 0.14));
+  vec3 tint = mix(vec3(1.06, 0.72, 0.54), vec3(0.20, 0.44, 1.56), smoothstep(0.012, 0.18, e));
+  c += uGlow.g * tint * (0.28 + 0.72 * toward * toward) * (0.42 + 0.58 * exp(-e / 0.10));
   oColor = vec4(c, 1.0);
 }`;
 
@@ -282,7 +288,7 @@ uniform vec4 uSail[3];            // sailboats: (x, y, heading rad, mast height 
 uniform int uSails;
 out vec4 oColor;
 
-const vec3 IO = vec3(0.245, 0.044, 0.019); // weathered International Orange painted steel (grounded rust-vermilion, never neon salmon)
+const vec3 IO = vec3(0.215, 0.039, 0.017); // weathered International Orange painted steel (grounded rust-vermilion, never neon salmon)
 const float TOP = ${f(BR.towerTop)};
 const float HALF = ${f(BR.half)};
 const float S_TOWER = ${f(BR.tower)};
@@ -333,7 +339,7 @@ float floodAt(float z, float k) {
 }
 // The paint under warm floods: reflectance climbs steeply through 590 nm, so
 // sodium floodlights read rich warm orange instead of flat red
-const vec3 IOF = vec3(0.42, 0.125, 0.024);
+const vec3 IOF = vec3(0.45, 0.140, 0.026);
 vec3 paint(vec3 N, float z, float k) { return (IO * dayLight(N) + IOF * uFlood * floodAt(z, k)) / PI; }
 
 // the tower legs, seen from the side: 97 steel cells at the base stepping in
@@ -641,20 +647,21 @@ vec4 land(float b, float e, bool mirror, vec3 dir, out float dist) {
       float h2 = hash12(fineCell + vec2(17.3, 41.7));
       // neighborhood park / backyard Monterey cypress pockets (~20% dark green breaks)
       float grove = smoothstep(0.73, 0.87, noise2(wp / 78.0 + 2.7)) * smoothstep(0.40, 0.68, h2);
-      // sunlit white/cream stucco vs pale grey roofs vs dark shaded street/tree gaps
-      vec3 facade = h1 > 0.60 ? vec3(1.48, 1.45, 1.41)
-                  : h1 > 0.28 ? vec3(1.06, 1.05, 1.04)
-                  : vec3(0.62, 0.64, 0.66);
-      facade *= mix(vec3(1.04, 1.01, 0.96), vec3(0.95, 0.98, 1.04), h2);
-      vec3 gapCol = vec3(0.26, 0.29, 0.29);
-      vec3 treeCol = vec3(0.14, 0.22, 0.17);
-      vec3 mosaic = mix(gapCol, facade, 0.30 + 0.70 * road);
-      mosaic = mix(mosaic, treeCol, grove * 0.86);
-      float detailFade = 1.0 - smoothstep(8500.0, 18500.0, dist);
-      float farSalt = 0.74 + 0.52 * hash12(floor(wp / 42.0));
+      // sunlit warm cream/limestone stucco vs muted coastal slate roofs & cypress pockets
+      // (soft photographic tonal range so SF reads as a luminous coastal city, never blocky voxels)
+      vec3 facade = h1 > 0.60 ? vec3(1.22, 1.20, 1.18)
+                  : h1 > 0.28 ? vec3(0.98, 0.97, 0.97)
+                  : vec3(0.74, 0.76, 0.79);
+      facade *= mix(vec3(1.03, 1.01, 0.97), vec3(0.96, 0.98, 1.03), h2);
+      vec3 gapCol = vec3(0.46, 0.49, 0.50);
+      vec3 treeCol = vec3(0.24, 0.32, 0.27);
+      vec3 mosaic = mix(gapCol, facade, 0.42 + 0.58 * road);
+      mosaic = mix(mosaic, treeCol, grove * 0.78);
+      float detailFade = 1.0 - smoothstep(8000.0, 17500.0, dist);
+      float farSalt = 0.82 + 0.34 * hash12(floor(wp / 42.0));
       vec3 urbanMod = mix(vec3(farSalt), mosaic, detailFade);
-      alb *= mix(vec3(1.0), urbanMod, urbanW * 0.88);
-      streetLit = mix(1.0, 0.45 + 0.95 * (1.0 - road) + 0.55 * step(0.55, h1) * road, urbanW * 0.75);
+      alb *= mix(vec3(1.0), urbanMod, urbanW * 0.68);
+      streetLit = mix(1.0, 0.52 + 0.85 * (1.0 - road) + 0.48 * step(0.55, h1) * road, urbanW * 0.68);
     } else if (grassShare < 0.18 && dist < 13000.0) {
       // Presidio, Golden Gate Park & Angel Island Monterey cypress/eucalyptus crowns
       float cpy = 0.42 + 1.05 * noise2(wp / 32.0 + 1.4) * (0.60 + 0.80 * noise2(wp / 14.0 - 3.2));
@@ -711,12 +718,26 @@ vec4 land(float b, float e, bool mirror, vec3 dir, out float dist) {
   vec3 ambNear = (uAmbUp * (0.40 + 0.52 * N.z) + uAmbSide * 0.42 * (1.0 - N.z) * westFace) * ao;
   vec3 E = uSunE * ndl * sunOcc + mix(ambFar, ambNear, isHeadland) + uMoonE * max(dot(N, uMoonDir), 0.0) * ao;
   vec3 L = alb * E / PI;
-  // the city's small lights, modulated by the street grid & hillside density
-  vec3 warm = mix(vec3(1.0, 0.82, 0.62), vec3(1.0, 0.56, 0.26), t1.a / t0.a);
-  L += warm * carpet * streetLit * uCarpet * uNight.x;
+  // the city's small lights, glowing as a lush warm honey-amber bed beneath the blue-hour & night bokeh
+  vec3 warm = mix(vec3(1.0, 0.74, 0.44), vec3(1.0, 0.50, 0.18), t1.a / t0.a);
+  float blueCarpet = smoothstep(0.15, 0.82, uNight.x) * (1.0 - 0.42 * smoothstep(0.88, 1.0, uNight.x));
+  float duskCarpet = 1.0 + 1.85 * blueCarpet;
+  L += warm * carpet * streetLit * uCarpet * uNight.x * duskCarpet;
   // Rayleigh + Mie aerial perspective: each receding ridge grows lighter, bluer & softer
   vec3 T = exp(-uExt * dist);
-  L = L * T + hazeSky(dir) * (1.0 - T);
+  vec3 hSky = hazeSky(dir);
+  L = L * T + hSky * (1.0 - T);
+  // delicate coastal marine layer mist hugging the SF waterfront, Presidio foot & East Bay base
+  // so distant shoreline and hills merge seamlessly into luminous Pacific atmosphere
+  if (!mirror && dist > 2800.0) {
+    float zEst = max(0.0, uCam.w + dir.z * dist + (dist * dist) / 14.64e6);
+    float mistH = exp(-zEst / mix(78.0, 130.0, smoothstep(5000.0, 22000.0, dist)));
+    float mistD = smoothstep(2800.0, 6400.0, dist) * (0.28 + 0.36 * smoothstep(6500.0, 19000.0, dist));
+    float mistDrift = 0.78 + 0.28 * fbm2(vec2(b * 6.5 - uT * 0.004, zEst * 0.012 + 1.9));
+    float mistAmt = clamp(mistH * mistD * mistDrift * (1.0 - 0.62 * uNight.x), 0.0, 0.60);
+    vec3 mistCol = mix(hSky, skyL(vec3(dir.xy, 0.045)), 0.24);
+    L = mix(L, mistCol, mistAmt);
+  }
   return vec4(L, t0.a);
 }
 
@@ -828,7 +849,7 @@ vec3 cirrus(vec3 C, vec3 d) {
   // catches low sunset pink/gold gracefully and crisp soft white at noon
   vec3 sunTint = uSunE * max(smoothstep(-0.06, 0.12, uSunDir.z), 0.0) * (0.28 + 0.22 * max(dot(d, uSunDir), 0.0));
   vec3 cloudL = (sunTint + uAmbUp * 0.30 + uAmbSide * 0.12) / PI;
-  return mix(C, cloudL, wisp * 0.24 * dayF);
+  return mix(C, cloudL, wisp * 0.29 * dayF);
 }
 
 vec3 contrails(vec3 C, vec3 d, float pxa) {
@@ -905,19 +926,25 @@ vec3 water(vec3 d, float h, float b, float e) {
   vec4 ml = ml0 * 0.25 + ml1 * 0.5 + ml2 * 0.25;
   refl = mix(refl, ml.rgb, ml.a * 0.72);
 
-  // soft broken bridge tower reflections (horizontal deck already diffused in bridge())
+  // soft broken bridge tower reflections (diffused across swells so water stays painterly)
   if (rb > 1.50 && rb < 2.55) {
-    vec3 rdBr = normalize(reflect(d, normalize(vec3(slope * vec2(0.42, 0.85), 1.0))));
+    vec3 rdBr = normalize(reflect(d, normalize(vec3(slope * vec2(0.55, 1.05), 1.0))));
     rdBr.z = max(rdBr.z, 0.002);
     float dbr;
-    vec4 mb = bridge(vec3(0.0, 0.0, -h), rdBr, max(3.2 / uCam.z, 0.0045 * gust), false, dbr);
-    float rip = 0.70 + 0.30 * noise2(wr / vec2(4.0, 18.0) + vec2(uT * 0.25, 0.0));
-    refl = mix(refl, mb.rgb, mb.a * rip * mix(0.76, 0.56, clamp(gust - 0.5, 0.0, 1.0)));
+    vec4 mb = bridge(vec3(0.0, 0.0, -h), rdBr, max(4.2 / uCam.z, 0.0062 * gust), false, dbr);
+    float rip = 0.68 + 0.32 * noise2(wr / vec2(4.5, 20.0) + vec2(uT * 0.25, 0.0));
+    vec3 mbCol = mb.a > 0.001 ? mb.rgb / mb.a : vec3(0.0);
+    refl = mix(refl, mbCol, mb.a * rip * mix(0.68, 0.48, clamp(gust - 0.5, 0.0, 1.0)));
   }
 
-  // deep clean Pacific maritime teal-blue water body, subtly deeper in wind-ruffled patches
-  vec3 body = vec3(0.0044, 0.0185, 0.0305) * mix(0.89, 1.05, calm)
-            * (uAmbUp * 0.88 + uSunE * max(uSunDir.z, 0.0) * 0.14 + uAmbSide * 0.16) / PI;
+  // rich velvety Pacific maritime slate-cerulean water body, opening into
+  // luminous painterly coastal teal-cerulean during blue hour (echoing 35mm twilight film)
+  float blueHour = smoothstep(0.12, 0.78, uNight.x) * (1.0 - 0.78 * smoothstep(0.90, 1.0, uNight.x));
+  vec3 waterAlb = mix(vec3(0.0038, 0.0178, 0.0345), vec3(0.0068, 0.0385, 0.0575), blueHour);
+  vec3 body = waterAlb * mix(0.89, 1.05, calm)
+            * (uAmbUp * (0.92 + 0.62 * blueHour) + uSunE * max(uSunDir.z, 0.0) * 0.14 + uAmbSide * (0.18 + 0.32 * blueHour)) / PI;
+  // subtle coastal teal reflection harmony on the bay during blue hour
+  refl *= mix(vec3(1.0), vec3(0.86, 1.05, 1.08), blueHour * 0.58);
 
   // shimmering sun & moon glitter path (fine crisp wave sparkles when sun/moon is ahead)
   float m2 = mix(0.018, 0.036, clamp(gust - 0.45, 0.0, 1.0));
@@ -1008,9 +1035,12 @@ vec3 water(vec3 d, float h, float b, float e) {
     W = mix(W, foamCol, clamp(foam, 0.0, 1.0) * 0.46);
   }
 
-  // seamless aerial haze over distant water toward the bay horizon
-  vec3 Tw = exp(-uExt * min(r, 24000.0) * 0.42);
-  W = W * Tw + hazeSky(d) * (1.0 - Tw);
+  // seamless aerial haze + low coastal marine mist softening the far bay toward SF
+  vec3 Tw = exp(-uExt * min(r, 24000.0) * 0.44);
+  vec3 hSky = hazeSky(d);
+  W = W * Tw + hSky * (1.0 - Tw);
+  float bayMist = smoothstep(3200.0, 9500.0, r) * (0.18 + 0.18 * smoothstep(8500.0, 20000.0, r)) * (1.0 - 0.65 * uNight.x);
+  W = mix(W, mix(hSky, skyL(vec3(d.xy, 0.045)), 0.24), bayMist);
   return W;
 }
 
@@ -1043,12 +1073,12 @@ vec3 brushColor(float b, float e, float bt, vec3 d) {
   float clump = fbm2(vec2(b * 68.0 + 1.3, e * 68.0 - 2.1));
   float leaf = noise2(vec2(b * 165.0 - 3.7, e * 165.0 + 4.2));
   float tex = 0.65 * clump + 0.35 * leaf;
-  // muted sage, olive coyote brush, and dry ochre coastal scrub
-  vec3 deepBrush = vec3(0.014, 0.018, 0.011);
-  vec3 sageTip = vec3(0.036, 0.037, 0.024);
-  vec3 dryOchre = vec3(0.058, 0.044, 0.022);
+  // muted dark olive-slate, coastal sage coyote brush, and subtle tawny dry tips
+  vec3 deepBrush = vec3(0.012, 0.017, 0.015);
+  vec3 sageTip = vec3(0.030, 0.035, 0.028);
+  vec3 dryOchre = vec3(0.048, 0.039, 0.023);
   vec3 alb = mix(deepBrush, sageTip, smoothstep(0.22, 0.78, tex));
-  alb = mix(alb, dryOchre, (0.24 + 0.42 * uGold) * smoothstep(0.42, 0.82, clump));
+  alb = mix(alb, dryOchre, (0.20 + 0.36 * uGold) * smoothstep(0.44, 0.84, clump));
   // natural sky dome ambient + gentle twilight city skyglow so brush holds soft tonal form
   vec3 E = uAmbUp * (0.48 + 0.25 * tex) + uAmbSide * 0.22
          + uSunE * max(uSunDir.z, 0.0) * (0.18 + 0.26 * tex)
@@ -1095,7 +1125,9 @@ void main() {
       dB = 1e9;
     } else {
       vec3 Tb = exp(-uExt * dB);
-      Bc.rgb = Bc.rgb * Tb + hazeSky(d) * (1.0 - Tb);
+      // bridge() returns premultiplied colour; unpremultiply before atmospheric haze & mix()
+      vec3 bRgb = Bc.rgb / Bc.a;
+      Bc.rgb = bRgb * Tb + hazeSky(d) * (1.0 - Tb);
     }
   }
   bool landFirst = dL < dB || Bc.a < 0.001;
@@ -1172,33 +1204,32 @@ uniform float uR;      // blur circle radius at infinity, px of this target
 uniform float uKMin;   // the least blur anything gets, as a share of uR
 uniform float uCat;    // how hard the barrel clips the aperture at the corners
 out vec4 oColor;
-float hash12(vec2 p) { vec3 p3 = fract(vec3(p.xyx) * 0.1031); p3 += dot(p3, p3.yzx + 33.33); return fract((p3.x + p3.y) * p3.z); }
+// Interleaved Gradient Noise: blue-noise-like rotation removes low-frequency speckle at large bokeh radii
+float ign(vec2 p) { return fract(52.9829189 * fract(dot(p, vec2(0.06711056, 0.00583715)))); }
 void main() {
   vec2 uv = gl_FragCoord.xy / uRes;
   vec2 c = (gl_FragCoord.xy - 0.5 * uRes) / (0.5 * length(uRes));
   // cat's eye: the lens barrel's shadow, a second disc slid toward the centre
   vec2 off = -c * uCat;
-  float rot = hash12(gl_FragCoord.xy) * 6.2832;
+  float rot = ign(gl_FragCoord.xy) * 6.2831853;
   vec4 c0 = textureLod(uScene, uv, 0.0);
-  // this pixel's circle, from its own depth; read from a mip level that
-  // spreads 28 taps over its area without gaps
+  // silky-smooth 36-tap optical Vogel disc gather with soft mip overlap (zero ring stepping)
   float R = uR * max(c0.a, uKMin);
   float rS = R * uSrc.x / uRes.x;
-  float lod = max(0.0, 0.5 * log2(3.14159 * rS * rS / 28.0));
-  vec3 sum = c0.rgb * 0.02;
-  float wsum = 0.02;
-  const int N = 28;
+  const int N = 36;
+  float lod = max(0.0, 0.5 * log2(3.14159 * rS * rS / float(N)) + 0.35);
+  vec3 sum = c0.rgb * 0.04;
+  float wsum = 0.04;
+  float spread = max(1.6, 0.30 * R);
   for (int i = 0; i < N; i++) {
     float rr = sqrt((float(i) + 0.5) / float(N));
-    float th = float(i) * 2.39996 + rot;
+    float th = float(i) * 2.3999632 + rot;
     vec2 o = vec2(cos(th), sin(th)) * rr;
-    float w = 1.0 - smoothstep(0.92, 1.0, length(o - off));
+    float w = 1.0 - smoothstep(0.86, 1.02, length(o - off));
     vec4 t = textureLod(uScene, uv + o * R / uRes, lod);
-    // a sample only counts if its own circle reaches this pixel: the sharp
-    // bridge doesn't bleed into the soft sky beside it, while the soft
-    // things in front still spread over what's behind them
+    // soft optical depth reach prevents harsh halo rings while letting foreground defocus bloom over background
     float reach = uR * max(t.a, uKMin);
-    w *= smoothstep(rr * R - 1.0, rr * R + 0.5, reach);
+    w *= smoothstep(rr * R - spread, rr * R + spread * 0.55, reach);
     sum += t.rgb * w;
     wsum += w;
   }
@@ -1356,39 +1387,52 @@ void main() {
     if (brushCover(bb, ee) > 0.999) on = 0.0;
     if (!sky && kind != 9.0 && uShipBox.w > 0.0 && d > uShipBox.w && bb > uShipBox.x && bb < uShipBox.y && ee < uShipBox.z) on = 0.0;
   }
-  // true optical bokeh hierarchy:
-  // - distant city lights open into creamy film bokeh discs at dusk/night (uBokehCoc)
-  // - bridge lamps, beacons & cars stay refined jewel-like pearls near focus
-  // - stars & meteors stay crisp astronomical pinpoints with delicate halation
-  float kd = sky ? 1.0 : clamp(blurK(d), 0.08, 1.0);
+  // dreamy 35mm optical bokeh hierarchy:
+  // - distant SF & East Bay lights bloom into lush overlapping circular film bokeh discs
+  // - bridge roadway lamps open gracefully into glowing ivory/warm bokeh pearls along the span
+  // - stars & meteors stay delicate pinpoints with soft atmospheric glow
+  float kd = sky ? 1.0 : clamp(blurK(d), 0.14, 1.0);
+  float dusk = uNight.x;
   float Rr;
   if (uReflect > 0.5) {
     if (sky) {
       extraR = 0.0;
-      Rr = min(0.14 * uCoc, 0.0022);
+      // soft defocused sparkling water facets in sunrise/moonlight glitter paths
+      Rr = min(0.24 * uCoc, 0.0044);
     } else if (kind == 0.0 || kind == 7.0) {
-      // softly widened horizontal shoreline shimmer hugging far SF waterfront
-      Rr = 0.62 * uBokehCoc * kd;
+      // softly diffused horizontal shoreline shimmer hugging far SF waterfront
+      Rr = 0.72 * uBokehCoc * max(kd, 0.35);
     } else {
-      // soft warm golden wave-spread ribbon under bridge lamps that blends across swells
-      Rr = 0.72 * uBokehCoc * max(kd, 0.48);
+      // creamy merged warm wave-shimmer ribbon under bridge lamps
+      Rr = 0.84 * uBokehCoc * max(kd, 0.55);
     }
   } else if ((kind == 3.0 && extraR == 0.0) || kind == 8.0) {
-    Rr = 0.15 * uCoc * uSoft;
+    Rr = 0.12 * uCoc * uSoft;
   } else if (kind == 3.0) {
-    // Sun & Moon: real disc radius + subtle optical softness
-    Rr = 0.30 * uCoc + extraR;
-  } else if (kind == 1.0 || kind == 2.0 || kind == 4.0 || kind == 5.0 || kind == 9.0) {
-    // bridge lights, traffic & distant aircraft: crisp jewel-like lights, never giant bubbles
-    Rr = 0.24 * uBokehCoc * clamp(kd + 0.30, 0.32, 0.56);
+    // Sun & Moon: real disc radius + dreamy optical softness
+    Rr = 0.34 * uCoc + extraR;
+  } else if (kind == 1.0) {
+    // bridge roadway lamps: lush overlapping creamy bokeh pearls along the deck at dusk/night
+    float lampVar = 0.82 + 0.34 * fract(aA.x * 0.053 + aA.y * 0.091);
+    Rr = mix(0.24, 0.44, dusk) * uBokehCoc * mix(0.64, 0.94, clamp(kd + 0.34, 0.0, 1.0)) * lampVar;
+  } else if (kind == 2.0 || kind == 4.0 || kind == 5.0 || kind == 9.0) {
+    // cable outline lights, tower beacons, traffic & aircraft: softly defocused pearls matching the scene blur
+    Rr = mix(0.22, 0.30, dusk) * uBokehCoc * clamp(kd + 0.36, 0.42, 0.70);
+  } else if (kind == 10.0) {
+    // low-sun window glints: delicate brief golden sparkles across hillside glass
+    Rr = 0.34 * uBokehCoc * max(kd, 0.35);
   } else {
-    // distant SF & East Bay city lights: dreamy overlapping bokeh discs with gentle natural size spread
-    float sizeVar = 0.80 + 0.36 * fract(aA.x * 0.037 + aA.y * 0.071);
-    Rr = 0.50 * uBokehCoc * max(kd, 0.22) * sizeVar;
+    // distant SF & East Bay city lights: lush overlapping creamy film bokeh discs
+    float sizeVar = 0.74 + 0.46 * fract(aA.x * 0.037 + aA.y * 0.071);
+    Rr = 0.56 * uBokehCoc * max(kd, 0.36) * sizeVar;
   }
-  float R = max(Rr * uCam.z, 0.85);
+  float R = max(Rr * uCam.z, 0.90);
   // irradiance here (relative to the Sun's), through the air and the fog
   vec3 E = sky ? I : I / (d * d) / 128000.0 * exp(-uExt * min(d, 40000.0));
+  if (kind == 1.0 && uReflect < 0.5) {
+    // preserve translucent dreamy luminosity as roadway pearls bloom into large circular bokeh
+    E *= 1.0 + 3.4 * dusk;
+  }
   if (kind == 3.0 && extraR == 0.0 && uReflect < 0.5) {
     // long-exposure night sensitivity lifts mag 1..4 stars cleanly above sky grain
     float lum = max(E.r, max(E.g, E.b));
@@ -1422,14 +1466,14 @@ void main() {
   if (uReflect > 0.5) {
     float graze = clamp(-ee, 0.003, 1.0);
     float F = 0.02 + 0.98 * pow(1.0 - sin(graze), 5.0);
-    float halfLen = sky ? 0.24 * uCam.z : (kind == 0.0 || kind == 7.0 ? 0.014 * uCam.z : 0.042 * uCam.z);
+    float halfLen = sky ? 0.24 * uCam.z : (kind == 0.0 || kind == 7.0 ? 0.0085 * uCam.z : 0.032 * uCam.z);
     stretch = max(1.0, halfLen / R);
-    Lpx *= F * (sky ? 0.42 : (kind == 0.0 ? 0.42 : 0.78)) / stretch;
+    Lpx *= F * (sky ? 0.46 : (kind == 0.0 ? 0.32 : 0.62)) / stretch;
     if (sky) {
       vec3 wb = Lpx * uWB;
       Lpx *= min(1.0, 2.8 / max(max(wb.r, max(wb.g, wb.b)), 1e-6));
     } else {
-      scr.y -= 0.22 * halfLen;
+      scr.y -= 0.18 * halfLen;
     }
   }
   float m = max(Lpx.r, max(Lpx.g, Lpx.b));
@@ -1466,8 +1510,8 @@ void main() {
   // cat's eye: off axis, the barrel clips the aperture from the outside
   vec2 c = (scr.xy - 0.5 * uRes) / (0.5 * length(uRes));
   vShape = vec4(-c * uCat, stretch, fract(aA.x * 0.013 + aA.y * 0.029 + aB.w));
-  // room for the fog's near glow round the light (its wide glow is the composite's)
-  float grow = 1.12 + 2.2 * halo;
+  // room for the fog's near glow round the light (and extra horizontal room for silky water reflections)
+  float grow = uReflect > 0.5 && kind != 3.0 ? 1.55 : (1.12 + 2.2 * halo);
   // (the sparse outer glints of the Sun's or Moon's path reach past its column)
   vec2 gq = uReflect > 0.5 && kind == 3.0 ? vec2(grow + max(1.0, 0.09 * (stretch - 1.0)), grow * stretch + 0.6) : vec2(grow, grow * stretch);
   vQ = aCorner * gq;
@@ -1524,52 +1568,49 @@ void main() {
     float land = (uv.x > 0.0 && uv.x < 1.0 && uv.y > 0.0 && uv.y < 1.0) ? texture(uPA0, uv).a : 0.0;
     float openWater = (1.0 - land) * step(el, -0.004);
     if (sk) {
-      // Sun / Moon fine sparkling glitter facets on wave crests (crisp horizontal
-      // wave glints crowding toward the mirror point, never giant round pancakes)
+      // Sun / Moon soft defocused sparkling bokeh facets on wave crests
       float acc = 0.0;
-      float se = max(e, 0.08);
+      float se = max(e, 0.22);
       for (int k = 0; k < 22; k++) {
         float fk = float(k);
-        float ph = uT * (1.6 + 2.0 * hash12(vec2(fk, sd))) + hash12(vec2(sd, fk + 0.5));
+        float ph = uT * (1.4 + 1.8 * hash12(vec2(fk, sd))) + hash12(vec2(sd, fk + 0.5));
         float gen = floor(ph), life = fract(ph);
         float h1 = hash12(vec2(gen + fk * 17.0, sd + 3.1)), h2 = hash12(vec2(sd - fk * 7.0, gen + 9.7));
         float h3 = hash12(vec2(gen * 1.7 + sd, fk * 3.3 + 1.9));
         float h4 = hash12(vec2(fk * 5.1 + gen, sd * 0.7 + 4.3)), h5 = hash12(vec2(sd + gen * 2.3, fk + 8.8));
         float ys = h1 + h4 - 1.0;
         vec2 at = q - vec2((h2 + h5 - 1.0) * max(1.2, 0.08 * Lh), ys * abs(ys) * 0.85 * Lh);
-        // foreshortened horizontal water facet sparkle
-        float r = length(vec2(at.x * 0.65, at.y * 1.35));
+        float r = length(vec2(at.x * 0.78, at.y * 1.12));
         float amp = sin(3.14159 * life);
-        float a = amp * amp * 1.45 * exp2(-5.5 * h3);
+        float a = amp * amp * 1.35 * exp2(-5.0 * h3);
         acc += (1.0 - smoothstep(1.0 - se, 1.0 + se, r)) * a;
       }
       col = vCol * acc * openWater;
     } else {
-      // painterly horizontally-rippled liquid reflections of bridge lamps & SF shoreline lights
-      float horiz = exp(-q.x * q.x * 0.85);
-      float vert = exp(-q.y * q.y * 1.95 / (Lh * Lh));
-      float wave1 = noise2(vec2(q.y * 0.68 + sd, uT * 0.75 + sd * 0.31));
-      float wave2 = noise2(vec2(q.y * 1.85 - uT * 1.05, q.x * 0.35 + sd * 1.7));
-      float ripple = smoothstep(0.10, 0.80, wave1) * (0.48 + 0.52 * smoothstep(0.12, 0.82, wave2));
-      float dash = pow(smoothstep(0.46, 0.90, wave1 * wave2 * 1.38), 2.0) * 1.05;
-      col = vCol * horiz * vert * (0.64 * ripple + dash) * openWater;
+      // silky painterly horizontally-rippled warm liquid shimmer, windowed strictly to 0 before quad edges
+      float halfY = 1.55 * vShape.z;
+      float edgeX = 1.0 - smoothstep(0.55, 1.48, abs(q.x));
+      float edgeY = 1.0 - smoothstep(0.45 * halfY, 0.96 * halfY, abs(q.y));
+      float horiz = exp(-q.x * q.x * 1.45) * edgeX;
+      float vert = exp(-q.y * q.y * 2.8 / (halfY * halfY)) * edgeY;
+      float wave1 = noise2(vec2(q.y * 0.95 + sd, uT * 0.65 + sd * 0.31));
+      float wave2 = noise2(vec2(q.y * 2.40 - uT * 0.90, q.x * 0.28 + sd * 1.7));
+      float stria = smoothstep(0.18, 0.84, wave1) * (0.45 + 0.55 * smoothstep(0.14, 0.84, wave2));
+      float gleam = pow(smoothstep(0.50, 0.92, wave1 * wave2 * 1.38), 2.0) * 0.68;
+      vec3 warmTint = mix(vec3(1.0), vec3(1.0, 0.84, 0.62), 0.42);
+      col = vCol * warmTint * horiz * vert * (0.58 * stria + gleam) * openWater;
     }
   } else {
     float r1 = length(q);
     float r2 = length(q - vShape.xy);
-    // the edge: a few percent of the radius wide (diffraction, the lens's
-    // aberrations), never sharper than a pixel. A disc thousands of times
-    // over white (the Sun) clips in every channel well past its edge, so
-    // its colour fringe would come out as a thin red ring drawn round a
-    // white disc: there the fringe goes and the edge spreads into glare
+    // soft vintage 35mm bokeh edge: dreamy creamy discs that melt gently into the atmosphere
     float hot = smoothstep(3.0, 40.0, max(vCol.r, max(vCol.g, vCol.b)));
-    float se = max(e, mix(0.045, 0.14, hot));
-    // a faint colour fringe: red's disc a touch larger than blue's
-    vec3 rr = r1 / (1.0 + vec3(0.03, 0.0, -0.03) * (1.0 - hot));
+    float se = max(e, mix(0.115, 0.21, hot));
+    // delicate lateral chromatic fringe: red disc slightly broader than blue
+    vec3 rr = r1 / (1.0 + vec3(0.022, 0.0, -0.022) * (1.0 - hot));
     vec3 disc = (vec3(1.0) - smoothstep(vec3(1.0 - se), vec3(1.0 + se), rr)) * (1.0 - smoothstep(1.0 - se, 1.0 + se, r2));
-    // a phone's bokeh: an even disc, a slightly brighter rim (spherical
-    // aberration), faint onion rings (the aspheres' polishing marks)
-    disc *= 0.8 + 0.3 * smoothstep(0.55, 0.96, r1) + 0.045 * sin(r1 * 23.0 + vShape.w * 6.0);
+    // creamy translucent vintage-lens bokeh profile (gentle soft luminous rim, never stamped circles)
+    disc *= 0.82 + 0.26 * smoothstep(0.46, 0.92, r1) + 0.018 * sin(r1 * 21.0 + vShape.w * 6.0);
     if (vMoon.w > 0.0) {
       // the Moon is not a point: its image is its lit face seen through the
       // aperture (the face convolved with the disc), so the side toward the
@@ -1619,6 +1660,7 @@ uniform vec2 uRing;     // three bokeh radii, in uv
 uniform vec3 uWB;      // white balance gains
 uniform float uLift;   // how much the phone's night mode lifts the dark parts of the frame (0..1)
 uniform float uClarity; // and how hard it pushes local contrast there (what stands out from the dark sky: stars, meteors, aircraft)
+uniform vec4 uGrade;   // 35mm film grade weights: (goldenWarmth, blueHourMood, nightDepth, halationBoost)
 uniform vec3 uPal[${PAL_MAX}];
 uniform int uPalN;
 out vec4 oColor;
@@ -1685,20 +1727,23 @@ void main() {
   // colour, and past clipping a pixel's shift would draw a hard orange line
   // down one side of it
   col = mix(col, c0, smoothstep(4.0, 40.0, max(max(col.r, col.b), max(c0.r, c0.b))));
-  // veiling glare and bloom: light scattered inside the lens and the sensor stack
-  // (a few percent: a clean phone lens; fog adds its own wide glow)
-  vec3 glow = textureLod(uImg, uv, 2.0).rgb * 0.018 + soft(uv, 4.0) * (0.008 + 0.45 * uFogGlow) + soft(uv, 5.0) * (0.004 + 0.9 * uFogGlow);
-  // halation: the brightest light goes through the film, back off its base,
-  // and exposes it again from behind as a red-orange glow round the light
-  vec3 hb = soft(uv, 3.0);
-  float hl = max(dot(hb, vec3(0.3, 0.5, 0.2)) - 1.0, 0.0);
-  // (it saturates: round the Sun, thousands of times over white, it is lost
-  // in the white glare, not left as an orange ring just outside the disc)
-  hl = hl / (1.0 + hl / 6.0);
+  // veiling glare and silky optical bloom: light scattered inside vintage 35mm glass
+  vec3 glow = textureLod(uImg, uv, 2.0).rgb * 0.028
+            + soft(uv, 3.0) * 0.024
+            + soft(uv, 4.0) * (0.014 + 0.45 * uFogGlow)
+            + soft(uv, 5.0) * (0.007 + 0.9 * uFogGlow);
+  // authentic two-scale 35mm film halation: bright highlights & bokeh scatter through
+  // the emulsion and bounce off the film base as a soft warm red-amber bloom
+  vec3 hbNear = soft(uv, 2.0) * uWB;
+  vec3 hbMid = soft(uv, 3.0) * uWB;
+  float hlNear = max(dot(hbNear, vec3(0.32, 0.50, 0.18)) - 0.52, 0.0);
+  float hlMid = max(dot(hbMid, vec3(0.32, 0.50, 0.18)) - 0.46, 0.0);
+  hlNear = hlNear / (1.0 + hlNear / 4.5);
+  hlMid = hlMid / (1.0 + hlMid / 4.5);
+  vec3 halation = (vec3(1.0, 0.34, 0.14) * hlNear * 0.068 + vec3(1.0, 0.52, 0.24) * hlMid * 0.052) * uGrade.w;
   vec3 raw = col * uWB;
-  col = (col * 0.97 + glow) * uWB + vec3(1.0, 0.32, 0.12) * hl * 0.07;
-  // night mode: a phone tone-maps locally, lifting what is dark next to what
-  // is lit, so the sky, its stars and the water show beside the city's band
+  col = (col * 0.955 + glow) * uWB + halation;
+  // night exposure lift: keeps stars, midnight navy sky and water legible without washing to grey mud
   if (uLift > 0.0) {
     const vec3 LW = vec3(0.2126, 0.7152, 0.0722);
     float Ym = 0.0;
@@ -1707,24 +1752,30 @@ void main() {
       Ym = max(Ym, dot(textureLod(uImg, uv + uRing * vec2(cos(a), sin(a)), 4.0).rgb * uWB, LW));
     }
     float Yc = dot(col, LW), Yr = dot(raw, LW);
-    // (only faint things a little brighter than a dark sky, with nothing
-    // bright beside them: not the lit band, not the fringe of a floodlit tower)
     float Yn = dot(textureLod(uImg, uv, 3.0).rgb * uWB, LW);
     float mask = (1.0 - smoothstep(0.02, 0.08, Ym)) * (1.0 - smoothstep(0.006, 0.03, Yc)) * (1.0 - smoothstep(0.008, 0.025, Yn));
     col *= 1.0 + uClarity * uLift * mask * max(Yr - Ym, 0.0) / max(Yc, 1e-6);
-    // and the shadows come up (a long, stacked exposure): a global curve,
-    // up to 9x in the dark, next to nothing for the lights
     float Y = dot(col, LW);
-    col *= 1.0 + uLift * 8.0 * 0.012 / (Y + 0.012);
+    col *= 1.0 + uLift * 5.4 * 0.011 / (Y + 0.011);
   }
-  // vignetting: cos^4 and the barrel (a portrait frame's corners are nearer the axis)
-  col *= 1.0 - (aspect < 1.0 ? 0.2 : 0.36) * rr * rr;
+  // vignetting: gentle vintage 35mm optical corner falloff
+  col *= 1.0 - (aspect < 1.0 ? 0.18 : 0.32) * rr * rr;
   col = tone(col);
   vec3 s = toSRGB(col);
-  // a phone's look: lifted blacks, a little less saturation
+  // 35mm coastal California film colourimetry (Kodak Portra / twilight emulsion):
+  // rich clean colour, delicate cool indigo-slate shadow poise, warm rose-gold sunset glow
   float l = dot(s, vec3(0.299, 0.587, 0.114));
-  s = mix(vec3(l), s, 0.92);
-  s = s * 0.95 + 0.03;
+  float sat = 1.03 + 0.05 * uGrade.x + 0.06 * uGrade.y + 0.03 * uGrade.z;
+  s = mix(vec3(l), s, sat);
+  float shW = (1.0 - l) * (1.0 - l);
+  float hiW = l * l;
+  // cool maritime slate-indigo shadow poise (velvety midnight navy sky/water & rich dusk Marin silhouettes)
+  s += vec3(-0.011, -0.002, 0.026) * shW * (0.42 + 0.70 * uGrade.y + 1.15 * uGrade.z);
+  // subtle golden-hour peach-rose highlight warmth & blue-hour periwinkle-violet air
+  s += vec3(0.016, 0.003, -0.004) * hiW * uGrade.x;
+  s += vec3(0.005, -0.001, 0.014) * l * (1.0 - l) * 2.2 * uGrade.y;
+  vec3 blackFloor = mix(vec3(0.020, 0.021, 0.024), vec3(0.014, 0.020, 0.038), uGrade.z);
+  s = clamp(s * 0.966 + blackFloor, 0.0, 1.0);
   vec2 cell = floor(gl_FragCoord.xy);
   if (uPixel > 0.5) {
     // ordered dither between two palette colours (after Yliluoma): of the
@@ -1763,10 +1814,13 @@ void main() {
     oColor = vec4(bayer(cell) < tb ? cb : ca, 1.0);
     return;
   }
-  // film grain: luminance grain, heaviest in the mid-tones, a little chroma
-  float g = hash12(cell + uFrame * vec2(37.0, 17.0)) + hash12(cell * 1.37 + uFrame * vec2(11.0, 53.0)) - 1.0;
-  vec3 gc = vec3(hash12(cell + uFrame * 3.1 + 7.0), hash12(cell + uFrame * 5.3 + 3.0), hash12(cell + uFrame * 2.7 + 9.0)) - 0.5;
-  float amp = uGrain * (0.35 + 0.65 * sqrt(max(l, 0.0)) * (1.25 - l));
-  s += g * amp + gc * uGrain * 0.2;
+  // organic 35mm emulsion grain: fine silver halide blended with subtle soft dye-cloud clumping
+  float gFine = hash12(cell + uFrame * vec2(37.0, 17.0)) + hash12(cell * 1.37 + uFrame * vec2(11.0, 53.0)) - 1.0;
+  vec2 c2 = floor(cell * 0.55);
+  float gClump = hash12(c2 + uFrame * vec2(23.0, 41.0)) + hash12(c2 * 1.29 + uFrame * vec2(7.0, 61.0)) - 1.0;
+  float g = gFine * 0.68 + gClump * 0.32;
+  vec3 gc = vec3(hash12(c2 + uFrame * 3.1 + 7.0), hash12(c2 + uFrame * 5.3 + 3.0), hash12(c2 + uFrame * 2.7 + 9.0)) - 0.5;
+  float amp = uGrain * (0.40 + 0.65 * sqrt(max(l, 0.0)) * (1.22 - l));
+  s = clamp(s + g * amp + gc * uGrain * 0.24, 0.0, 1.0);
   oColor = vec4(s, 1.0);
 }`;

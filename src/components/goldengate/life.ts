@@ -152,8 +152,53 @@ function flapGlide(t: number, hz: number, beats: number, cycle: number) {
 /** View extents for placing things: centre azimuth, half-width, the top's and the bottom's elevation (deg) */
 export type View = { az: number; halfW: number; top: number; bottom?: number };
 
+// Interactive quiet coastal gulls (fixed 2-slot ring buffer, zero per-frame allocation)
+type UserGull = {
+  active: boolean;
+  startMs: number;
+  dur: number;
+  az: number;
+  halfW: number;
+  D: number;
+  z0: number;
+  dir: number;
+  s0: number;
+  v: number;
+  seed: number;
+};
+const _userGulls: UserGull[] = Array.from({ length: 2 }, () => ({
+  active: false, startMs: 0, dur: 12, az: VIEW_AZ, halfW: 25, D: 110, z0: CAM_Z, dir: 1, s0: 0, v: 9.5, seed: 0,
+}));
+let _userGullIdx = 0;
+
+/** gently release a wheeling Western gull into the coastal breeze near normalized pointer coords (nx, ny in -1..1) */
+export function spawnGull(nowMs: number, nx: number, ny: number, view: View) {
+  const g = _userGulls[_userGullIdx++ % _userGulls.length];
+  const seed = ((nowMs * 0.0137 + nx * 7.3 + ny * 11.1) % 1000 + 1000) % 1000;
+  const dir = nx <= 0 ? 1 : -1;
+  const D = 95 + 38 * hash(seed, 1);
+  const tanHalf = Math.tan(view.halfW * D2R);
+  const bottom = view.bottom ?? -6;
+  const eMin = Math.max(bottom + 4.5, -1.5);
+  const eMax = Math.max(eMin + 1.5, view.top - 2.0);
+  const eTarget = lerp(eMin, eMax, clamp01(0.55 + 0.35 * ny));
+  const targetS = clamp01(nx * 0.5 + 0.5) * 2 - 1;
+  g.active = true;
+  g.startMs = nowMs;
+  g.dur = 11.5 + 3.0 * hash(seed, 2);
+  g.az = view.az;
+  g.halfW = view.halfW;
+  g.D = D;
+  g.z0 = CAM_Z + D * Math.tan(eTarget * D2R);
+  g.dir = dir;
+  // start just upwind of the tapped longitude so the gull enters serenely within ~0.3s
+  g.s0 = targetS * D * tanHalf - dir * (16 + 10 * hash(seed, 3));
+  g.v = 9.0 + 2.2 * hash(seed, 4);
+  g.seed = seed;
+}
+
 /** The birds in the air at second t (sim time); none at night. */
-export function birds(t: number, sunAlt: number, view: View): Bird[] {
+export function birds(t: number, sunAlt: number, view: View, realMs = -1): Bird[] {
   _birdsOut.length = 0;
   if (sunAlt < -5.5) return _birdsOut;
   const bottom = view.bottom ?? -6;
@@ -261,6 +306,34 @@ export function birds(t: number, sunAlt: number, view: View): Bird[] {
       const s = (-(D * tanHalf + 4) + 0.75 * tl) * dir;
       const flap = flapGlide(tl + 5 * hash(n, 75), HAWK.hz, 4, 6 + 5 * hash(n, 76));
       emitPose(HAWK, vx * D + acrossX * s, vy * D + acrossY * s, CAM_Z + D * Math.tan(e * D2R) + 0.8 * Math.sin(tl * 0.7), -8.5, 1.5, 0.4 * Math.cos(tl * 0.7), 0.1 * Math.sin(tl * 1.3), flap);
+    }
+  }
+
+  // Interactive click-released Western gulls wheeling gently into the coastal breeze
+  if (realMs >= 0 && sunAlt >= -2.5) {
+    for (let i = 0; i < _userGulls.length; i++) {
+      const g = _userGulls[i];
+      if (!g.active) continue;
+      const age = (realMs - g.startMs) / 1000;
+      if (age < 0 || age > g.dur) {
+        g.active = false;
+        continue;
+      }
+      const u = age / g.dur;
+      const s = g.s0 + g.dir * g.v * age;
+      // gentle S-curve thermal drift toward the bay and subtle climb
+      const depthDrift = 14 * Math.sin(u * Math.PI * 1.35 + g.seed);
+      const lift = 3.2 * Math.sin(u * Math.PI) + 0.9 * Math.sin(age * 0.7 + g.seed);
+      const dDepthDt = 14 * (Math.PI * 1.35 / g.dur) * Math.cos(u * Math.PI * 1.35 + g.seed);
+      const dzDt = 3.2 * (Math.PI / g.dur) * Math.cos(u * Math.PI) + 0.63 * Math.cos(age * 0.7 + g.seed);
+      const px = vx * (g.D + depthDrift) + acrossX * s;
+      const py = vy * (g.D + depthDrift) + acrossY * s;
+      const pz = g.z0 + lift;
+      const bvx = vx * dDepthDt + acrossX * (g.dir * g.v);
+      const bvy = vy * dDepthDt + acrossY * (g.dir * g.v);
+      const bank = -g.dir * (0.24 + 0.22 * Math.sin(u * Math.PI * 1.6));
+      const flap = flapGlide(age, GULL.hz, 3, 5.2);
+      emitPose(GULL, px, py, pz, bvx, bvy, dzDt, bank, flap);
     }
   }
   return _birdsOut;
@@ -533,7 +606,7 @@ function activeShower(ms: number) {
 }
 
 export type Meteor = { tail: Vec3; head: Vec3; rgb: Vec3 };
-const MAX_METEOR_POOL = 4;
+const MAX_METEOR_POOL = 6;
 const _meteorPool: Meteor[] = Array.from({ length: MAX_METEOR_POOL }, () => ({
   tail: [0, 0, 0],
   head: [0, 0, 0],
@@ -541,8 +614,82 @@ const _meteorPool: Meteor[] = Array.from({ length: MAX_METEOR_POOL }, () => ({
 }));
 const _meteorsOut: Meteor[] = [];
 
-export function meteors(ms: number, sunAlt: number, fog: number, view: View): Meteor[] {
+// Interactive click-launched shooting stars (fixed 2-slot ring buffer, zero per-frame allocation)
+type UserMeteor = {
+  active: boolean;
+  startMs: number;
+  dur: number;
+  P: Vec3;
+  V: Vec3;
+  L: number;
+  mag: number;
+};
+const _userMeteors: UserMeteor[] = Array.from({ length: 2 }, () => ({
+  active: false, startMs: 0, dur: 0.9, P: [0, 1, 0], V: [1, 0, 0], L: 0.12, mag: -2.5,
+}));
+let _userMeteorIdx = 0;
+
+/** launch a delicate shooting star arcing across the upper dusk/night sky near normalized pointer coords (nx, ny in -1..1) */
+export function spawnMeteor(nowMs: number, nx: number, ny: number, view: View) {
+  const um = _userMeteors[_userMeteorIdx++ % _userMeteors.length];
+  const seed = ((nowMs * 0.0193 + nx * 13.7 + ny * 5.9) % 1000 + 1000) % 1000;
+  const az = view.az + Math.max(-0.78, Math.min(0.78, nx)) * view.halfW;
+  const altLo = Math.min(3.4, Math.max(1.8, view.top * 0.42));
+  const altHi = Math.max(altLo + 1.2, view.top - 1.4);
+  const alt = lerp(altLo, altHi, clamp01(0.45 + 0.45 * Math.max(ny, -0.1)));
+  const P = enu(az, alt);
+  const el = Math.hypot(P[0], P[1]) || 1;
+  const ex = -P[1] / el, ey = P[0] / el;
+  const ux = -P[2] * ey, uy = P[2] * ex, uz = P[0] * ey - P[1] * ex;
+  // graceful oblique downward arc leaning away from the edge
+  const dirSign = nx > 0.25 ? -1 : nx < -0.25 ? 1 : hash(seed, 1) < 0.5 ? 1 : -1;
+  const slope = -(0.46 + 0.28 * hash(seed, 2));
+  let vx = ex * dirSign + ux * slope;
+  let vy = ey * dirSign + uy * slope;
+  let vz = uz * slope;
+  const vl = Math.hypot(vx, vy, vz) || 1;
+  vx /= vl; vy /= vl; vz /= vl;
+  um.active = true;
+  um.startMs = nowMs;
+  um.dur = 0.78 + 0.24 * hash(seed, 3);
+  um.P[0] = P[0]; um.P[1] = P[1]; um.P[2] = P[2];
+  um.V[0] = vx; um.V[1] = vy; um.V[2] = vz;
+  um.L = (6.2 + 3.2 * hash(seed, 4)) * D2R;
+  um.mag = -2.8 - 0.8 * hash(seed, 5);
+}
+
+export function meteors(ms: number, sunAlt: number, fog: number, view: View, realMs = -1): Meteor[] {
   _meteorsOut.length = 0;
+  // interactive dusk/night shooting stars work even in early twilight (sunAlt < -2 deg)
+  if (realMs >= 0 && sunAlt < -2.0) {
+    const duskGain = clamp01((-2.0 - sunAlt) / 3.5);
+    for (let i = 0; i < _userMeteors.length; i++) {
+      const um = _userMeteors[i];
+      if (!um.active || _meteorsOut.length >= MAX_METEOR_POOL) continue;
+      const age = (realMs - um.startMs) / 1000;
+      const train = 0.52;
+      if (age < 0 || age > um.dur + train) {
+        um.active = false;
+        continue;
+      }
+      const u = Math.min(1, age / um.dur);
+      const tailU = Math.max(0, u - 0.34);
+      const tEnd = age < um.dur ? tailU : Math.min(1, tailU + (age - um.dur) * 0.72);
+      const shape = age < um.dur ? Math.sin(Math.PI * Math.pow(u, 0.72)) : 0.26 * Math.exp(-(age - um.dur) / 0.22);
+      const cu = Math.cos(um.L * (u - 0.5)), su = Math.sin(um.L * (u - 0.5));
+      const ct = Math.cos(um.L * (tEnd - 0.5)), st2 = Math.sin(um.L * (tEnd - 0.5));
+      const m = _meteorPool[_meteorsOut.length];
+      m.head[0] = um.P[0] * cu + um.V[0] * su; m.head[1] = um.P[1] * cu + um.V[1] * su; m.head[2] = um.P[2] * cu + um.V[2] * su;
+      m.tail[0] = um.P[0] * ct + um.V[0] * st2; m.tail[1] = um.P[1] * ct + um.V[1] * st2; m.tail[2] = um.P[2] * ct + um.V[2] * st2;
+      // scale gently against brighter twilight sky so it reads as a whisper, never a laser
+      const twilightBoost = 1 + 4.5 * (1 - clamp01((-7.5 - sunAlt) / 4.5));
+      const e = Math.pow(10, -0.4 * (um.mag + 26.74)) * shape * duskGain * twilightBoost * airTransmit(m.head[2]);
+      m.rgb[0] = 1.0 * e;
+      m.rgb[1] = 0.96 * e;
+      m.rgb[2] = 0.88 * e;
+      _meteorsOut.push(m);
+    }
+  }
   const dark = clamp01((-9 - sunAlt) / 4) * (1 - clamp01((fog - 0.6) / 0.3));
   if (dark <= 0) return _meteorsOut;
   const sh = activeShower(ms);

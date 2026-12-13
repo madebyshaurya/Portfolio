@@ -268,10 +268,10 @@ function skyHorizontalLux(el: number) {
 
 /** relative colour of the whole sky's light on a wall, by solar elevation */
 function skyColour(el: number): RGB {
-  const day: RGB = [0.55, 0.72, 1.0]; // clear blue sky, ~12000 K against the noon sun
-  const low: RGB = [0.8, 0.8, 0.92]; // sun near the horizon: warm horizon, blue zenith
-  const civil: RGB = [0.52, 0.62, 1.0]; // blue hour: ozone takes the orange out
-  const deep: RGB = [0.4, 0.5, 1.0];
+  const day: RGB = [0.46, 0.68, 1.0]; // clear blue sky, ~13000 K against the sun: fills shadows with cool blue-slate
+  const low: RGB = [0.64, 0.72, 0.96]; // winter / golden-hour sky: cool slate-lavender fill against warm direct sun
+  const civil: RGB = [0.46, 0.58, 1.0]; // blue hour: ozone takes the orange out
+  const deep: RGB = [0.38, 0.49, 1.0];
   if (el > 8) return norm(mix3(low, day, smooth(8, 30, el)));
   if (el > 0) return norm(low);
   if (el > -6) return norm(mix3(low, civil, smooth(0, -5, el)));
@@ -290,8 +290,8 @@ type ToneSpec = {
   lampTint: RGB; // and what kind it is
 };
 export const TONES: Record<Tone, ToneSpec> = {
-  // Norway maple: ~4% red, 7% green, 2.5% blue through one leaf; clumps go deep slate
-  paper: { albedo: [0.8, 0.79, 0.76], ground: [0.19, 0.19, 0.18], leaf: [0.04, 0.07, 0.025], skyOcc: 0.45, fill: [0.012, 0.02, 0.01], lampAz: 28, lampTint: [1.0, 0.485, 0.155] },
+  // warm golden-ivory limewash plaster + Norway maple shadows filled by cool blue sky
+  paper: { albedo: [0.835, 0.812, 0.762], ground: [0.155, 0.165, 0.185], leaf: [0.045, 0.068, 0.028], skyOcc: 0.44, fill: [0.01, 0.016, 0.013], lampAz: 28, lampTint: [1.0, 0.485, 0.155] },
   // honey locust's thin leaflets let more through; a lawn below, a garden all round
   garden: { albedo: [0.86, 0.9, 0.72], ground: [0.1, 0.2, 0.06], leaf: [0.06, 0.16, 0.07], skyOcc: 0.35, fill: [0.06, 0.12, 0.05], lampAz: 24, lampTint: [1.0, 0.661, 0.379] },
 };
@@ -535,7 +535,7 @@ export function lightFrom(sun: SunPos, moon: MoonPos = NO_MOON, tone: Tone = "pa
   // (less of it in the afterglow: a wall facing the sunset glows rose after
   // the sun has gone, and the shade beside the glow reads lavender; and in
   // open shade by day, one even diffuse light, the eye takes out nearly all)
-  const ca0 = 0.45 + 0.08 * smooth(12, 0, sun.el) * (1 - point) + 0.05 * point - 0.22 * afterglow;
+  const ca0 = 0.38 + 0.08 * smooth(12, 0, sun.el) * (1 - point) + 0.12 * point - 0.22 * afterglow;
   const ca = ca0 + (0.75 - ca0) * meter * (1 - dawn) - 0.12 * dawn;
   const wbRaw = white.map((v) => Math.pow(Math.max(v, 1e-3), -ca)) as RGB;
   // (normalised so the lit wall still lands on the display level)

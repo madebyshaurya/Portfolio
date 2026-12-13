@@ -299,8 +299,11 @@ const EAST_BAY_HILLS: readonly [number, number, number, number][] = [
   [37.795, -122.168, 440, 1500],
   [37.773, -122.148, 390, 1600],
   [37.75, -122.128, 340, 1700],
+  [37.715, -122.105, 360, 2100],
+  [37.675, -122.075, 390, 2400],
   [37.86, -122.17, 300, 4000],
   [37.8, -122.12, 300, 4000],
+  [37.72, -122.06, 350, 4800],
 ];
 
 const SF_HILLS: readonly [number, number, number, number][] = [
@@ -1339,128 +1342,211 @@ export function buildGoldenGateSketch(width: number, height: number, seed?: numb
 
   // =========================================================================
   // ACT 5 (1.32s -> 1.94s): DELICATE 2H FAR LANDSCAPE
-  // Sea horizon, layered East Bay hills & Angel Island, Alcatraz Island,
-  // San Francisco peninsula + Presidio ridge/treeline + shoreline + detailed
-  // downtown skyline (Transamerica Pyramid, Salesforce Tower, Coit Tower).
+  // Sea horizon (broken cleanly behind far hills & skyline), layered East Bay
+  // hills, Angel & Yerba Buena Islands, Alcatraz Island, San Francisco
+  // peninsula + Presidio ridge + shoreline + airy misty downtown skyline.
   // =========================================================================
   const horizonEntries: Entry[] = [];
 
-  // 5a. Calm sea horizon across the open bay
+  // precompute SF ridge & East Bay ridge screen Y envelopes so the sea horizon never cuts through hills or downtown
+  const sfHillsPre = SF_HILLS.map(([lat, lon, hillH, rad]) => {
+    const [hx, hy] = ll(lat, lon);
+    const dist = Math.hypot(hx, hy);
+    return { dist, hAz: Math.atan2(hx, hy) * R2D, hillH, rad };
+  });
+  const sfRidgeElAt = (az: number): number => {
+    let topEl = -3.4;
+    for (const sh of sfHillsPre) {
+      const off = sh.dist * Math.abs(az - sh.hAz) * D2R;
+      const z = 14 + sh.hillH * Math.exp(-(off * off) / (2 * sh.rad * sh.rad));
+      const el = Math.atan((z - drop(sh.dist) - CAM_Z) / sh.dist) * R2D;
+      if (el > topEl) topEl = el;
+    }
+    const tipFade = smoothstep(102, 106, az);
+    return -2.2 + (topEl + 2.2) * tipFade;
+  };
+
+  const ebHillsXY = EAST_BAY_HILLS.map(([lat, lon, hillH, rad]) => {
+    const [hx, hy] = ll(lat, lon);
+    return { hx, hy, hillH, k2: 1 / (2 * rad * rad) };
+  });
+  const ebRidgeElAt = (az: number): number => {
+    const ar = az * D2R;
+    const sx = Math.sin(ar);
+    const sy = Math.cos(ar);
+    let topEl = -DIP * R2D;
+    for (const dist of [19000, 23500, 28500]) {
+      const px = sx * dist;
+      const py = sy * dist;
+      let z = 8;
+      for (const bh of ebHillsXY) {
+        const dx = px - bh.hx;
+        const dy = py - bh.hy;
+        z += bh.hillH * Math.exp(-(dx * dx + dy * dy) * bh.k2);
+      }
+      if (z > 20) {
+        const el = Math.atan((z - drop(dist) - CAM_Z) / dist) * R2D;
+        if (el > topEl) topEl = el;
+      }
+    }
+    const diablo = 0.36 * Math.exp(-Math.pow((az - 89.2) / 2.2, 2));
+    return Math.max(topEl, -DIP * R2D + diablo);
+  };
+
+  const sfRidgeYAt = (sx: number): number => {
+    const az = VIEW_AZ + Math.atan((sx - w * 0.5) / fr.f) * R2D;
+    if (az < 102 || az > 154) return h + 40;
+    return projectAzEl(az, sfRidgeElAt(az))[1];
+  };
+
+  // project downtown towers early so the sea horizon breaks cleanly around the skyline silhouette
+  const sfTowers = SF_SKYLINE_TOWERS.map(([lat, lon, th, halfW, taper]) => {
+    const [tx, ty] = ll(lat, lon);
+    const dist = Math.hypot(tx, ty);
+    const az = Math.atan2(tx, ty) * R2D;
+    const topEl = Math.atan((th - drop(dist) - CAM_Z) / dist) * R2D;
+    const baseEl = Math.atan((28 - drop(dist) - CAM_Z) / dist) * R2D;
+    const [x, yTop] = projectAzEl(az, topEl);
+    const [, yBase] = projectAzEl(az, baseEl);
+    const halfPx = clamp((halfW / dist) * fr.f * 1.1, 1.2 * sc, 4.8 * sc);
+    return { x, yTop, yBase, halfPx, taper, th };
+  })
+    .filter((t) => t.x > w * 0.08 && t.x < w * 0.92)
+    .sort((a, b) => a.x - b.x);
+
+  const skySpanX0 = sfTowers.length ? Math.min(...sfTowers.map((t) => t.x - t.halfPx)) - 8 * sc : Infinity;
+  const skySpanX1 = sfTowers.length ? Math.max(...sfTowers.map((t) => t.x + t.halfPx)) + 8 * sc : -Infinity;
+
+  // 5a. Whisper-delicate 2H sea horizon across open bay gaps (broken cleanly behind far hills & skyline)
   {
-    const hzPts: Point[] = [];
-    const n = 40;
+    const hzRuns: Point[][] = [];
+    let cur: Point[] = [];
+    const n = 72;
     for (let i = 0; i <= n; i++) {
       const frac = i / n;
       const sx = w * (0.004 + frac * 0.992);
       const az = VIEW_AZ + Math.atan((sx - w * 0.5) / fr.f) * R2D;
       const [px, py] = projectAzEl(az, -DIP * R2D);
-      const p = 0.62 + 0.14 * Math.abs(frac - 0.5) * 2 + (r() - 0.5) * 0.08;
-      hzPts.push({ x: px, y: py, p });
+      const ebEl = ebRidgeElAt(az);
+      const ebBlocked = ebEl > -DIP * R2D + 0.08;
+      const sfBlocked = az >= 103 && az <= 153 && sfRidgeElAt(az) > -DIP * R2D - 0.12;
+      const skyBlocked = px >= skySpanX0 && px <= skySpanX1;
+      const fgBlocked = py > fgTopAt(px) - 5;
+      if (!ebBlocked && !sfBlocked && !skyBlocked && !fgBlocked) {
+        const p = 0.54 + 0.14 * Math.abs(frac - 0.5) * 2 + (r() - 0.5) * 0.08;
+        cur.push({ x: px, y: py, p });
+      } else {
+        if (cur.length >= 3) hzRuns.push(cur);
+        cur = [];
+      }
     }
-    clipRuns(hzPts, (x) => fgTopAt(x) - 4).forEach((run, idx) => {
-      addStroke(horizonEntries, run, 1320 + idx * 32, 220, {
-        width: sw(0.95),
-        tone: 0.48,
-        jitter: 0.14,
+    if (cur.length >= 3) hzRuns.push(cur);
+    hzRuns.forEach((run, idx) => {
+      addStroke(horizonEntries, run, 1320 + idx * 32, 200, {
+        width: sw(0.84),
+        tone: 0.36,
+        jitter: 0.12,
         taperIn: 14,
         taperOut: 18,
       });
     });
   }
 
-  // 5b. Layered East Bay / Berkeley-Oakland hills (matching world.ts additive Gaussian terrain) & Angel Island
+  // 5b. Layered East Bay / Berkeley-Oakland hills (matching world.ts additive Gaussian terrain), Angel & Yerba Buena Islands
   {
     const ridgePts: Point[] = [];
     const midPts: Point[] = [];
     const azStart = Math.max(azMin, 78);
-    const azEnd = Math.min(azMax, 122);
-    const n = 48;
-    // sample East Bay ridge along rays at ~23.5 km distance where the Berkeley-Oakland crest sits
-    const ebHillsXY = EAST_BAY_HILLS.map(([lat, lon, hillH, rad]) => {
-      const [hx, hy] = ll(lat, lon);
-      return { hx, hy, hillH, k2: 1 / (2 * rad * rad) };
-    });
+    const azEnd = Math.min(azMax, 136);
+    const n = 58;
     for (let i = 0; i <= n; i++) {
       const az = azStart + (i / n) * (azEnd - azStart);
-      const ar = az * D2R;
-      const sx = Math.sin(ar);
-      const sy = Math.cos(ar);
-      let topEl = -DIP * R2D;
-      // check 3 range slices across the East Bay foothills/crest (19, 23, 27 km)
-      for (const dist of [19000, 23000, 27000]) {
-        const px = sx * dist;
-        const py = sy * dist;
-        let z = 8;
-        for (const bh of ebHillsXY) {
-          const dx = px - bh.hx;
-          const dy = py - bh.hy;
-          z += bh.hillH * Math.exp(-(dx * dx + dy * dy) * bh.k2);
-        }
-        if (z > 20) {
-          const el = Math.atan((z - drop(dist) - CAM_Z) / dist) * R2D;
-          if (el > topEl) topEl = el;
-        }
-      }
-      const diablo = 0.36 * Math.exp(-Math.pow((az - 89.2) / 2.2, 2));
-      topEl = Math.max(topEl, -DIP * R2D + diablo);
+      const topEl = ebRidgeElAt(az);
       const [px, py] = projectAzEl(az, topEl);
-      ridgePts.push({ x: px, y: py, p: 0.64 + (r() - 0.5) * 0.12 });
+      const sfY = sfRidgeYAt(px);
+      // break softly where the SF skyline or closer peninsula rises higher than the far East Bay ridge
+      const behindSky = px >= skySpanX0 + 4 * sc && px <= skySpanX1 - 4 * sc && topEl < 0.25;
+      if (topEl > -DIP * R2D + 0.04 && py < sfY - 2 && !behindSky) {
+        ridgePts.push({ x: px, y: py, p: 0.58 + (r() - 0.5) * 0.12 });
+      } else {
+        ridgePts.push({ x: px, y: h + 60, p: 0 });
+      }
       const midEl = -DIP * R2D + (topEl + DIP * R2D) * 0.44;
       const [mx, my] = projectAzEl(az, midEl);
-      if (topEl > -DIP * R2D + 0.22) {
-        midPts.push({ x: mx, y: my, p: 0.52 + (r() - 0.5) * 0.1 });
+      if (topEl > -DIP * R2D + 0.24 && my < sfY - 4 && az < 118) {
+        midPts.push({ x: mx, y: my, p: 0.46 + (r() - 0.5) * 0.1 });
+      } else {
+        midPts.push({ x: mx, y: h + 60, p: 0 });
       }
     }
     for (const run of clipRuns(ridgePts, (x) => fgTopAt(x) - 6)) {
       addStroke(horizonEntries, run, 1380, 220, {
-        width: sw(1.0),
-        tone: 0.48,
-        jitter: 0.2,
+        width: sw(0.92),
+        tone: 0.4,
+        jitter: 0.18,
         taperIn: 14,
         taperOut: 18,
       });
     }
     for (const run of clipRuns(midPts, (x) => fgTopAt(x) - 6)) {
-      addStroke(horizonEntries, run, 1450, 180, {
-        width: sw(0.84),
-        tone: 0.36,
-        jitter: 0.18,
+      addStroke(horizonEntries, run, 1450, 175, {
+        width: sw(0.76),
+        tone: 0.28,
+        jitter: 0.16,
         taperIn: 12,
         taperOut: 16,
       });
     }
 
-    // Angel Island rounded dome rising cleanly out of the left bay (matching world.ts ISLES[1])
-    const [angX, angY] = ll(37.8609, -122.4326);
-    const angDist = Math.hypot(angX, angY);
-    const angAz = Math.atan2(angX, angY) * R2D;
-    const angBaseEl = Math.atan((-drop(angDist) - CAM_Z) / angDist) * R2D;
-    const angTopEl = Math.atan((240 - drop(angDist) - CAM_Z) / angDist) * R2D;
-    const [acx, ayBase] = projectAzEl(angAz, angBaseEl);
-    const [, ayTop] = projectAzEl(angAz, angTopEl);
-    if (acx > -10 && acx < w * 0.42 && ayBase < fgTopAt(clamp(acx, 4, w - 4)) - 6) {
-      const half = Math.max(18, (1120 / angDist) * fr.f);
-      const aPts: Point[] = [];
-      for (let i = 0; i <= 14; i++) {
-        const u = -1 + (2 * i) / 14;
-        const hFrac = Math.pow(Math.max(0, 1 - u * u), 0.72);
-        aPts.push({ x: acx + u * half, y: ayBase - (ayBase - ayTop) * hFrac, p: 0.54 + 0.18 * hFrac });
+    // Angel Island rounded dome (visible on wider viewports) & Yerba Buena Island (left-center bay)
+    const islands: readonly [number, number, number, number, number][] = [
+      [37.8609, -122.4326, 240, 1120, 0.42], // Angel Island
+      [37.8095, -122.3655, 106, 620, 0.46], // Yerba Buena Island
+    ];
+    islands.forEach(([lat, lon, topH, radM, maxFrac], ii) => {
+      const [ix, iy] = ll(lat, lon);
+      const iDist = Math.hypot(ix, iy);
+      const iAz = Math.atan2(ix, iy) * R2D;
+      const iBaseEl = Math.atan((-drop(iDist) - CAM_Z) / iDist) * R2D;
+      const iTopEl = Math.atan((topH - drop(iDist) - CAM_Z) / iDist) * R2D;
+      const [icx, iyBase] = projectAzEl(iAz, iBaseEl);
+      const [, iyTop] = projectAzEl(iAz, iTopEl);
+      if (icx > -10 && icx < w * maxFrac && iyBase < fgTopAt(clamp(icx, 4, w - 4)) - 6) {
+        const half = Math.max(12 * sc, (radM / iDist) * fr.f);
+        const aPts: Point[] = [];
+        for (let i = 0; i <= 14; i++) {
+          const u = -1 + (2 * i) / 14;
+          const hFrac = Math.pow(Math.max(0, 1 - u * u), 0.72);
+          aPts.push({ x: icx + u * half, y: iyBase - (iyBase - iyTop) * hFrac, p: 0.5 + 0.16 * hFrac });
+        }
+        for (const run of clipRuns(aPts, (x) => fgTopAt(x) - 5)) {
+          addStroke(horizonEntries, run, 1430 + ii * 45, 130, {
+            width: sw(0.86),
+            tone: ii === 0 ? 0.44 : 0.4,
+            jitter: 0.14,
+            taperIn: 5,
+            taperOut: 7,
+          });
+        }
+        const baseRun = clipRuns(
+          [
+            { x: icx - half * 0.92, y: iyBase, p: 0.46 },
+            { x: icx + half * 0.92, y: iyBase, p: 0.42 },
+          ],
+          (x) => fgTopAt(x) - 5,
+        );
+        for (const run of baseRun) {
+          addStroke(horizonEntries, run, 1480 + ii * 40, 85, {
+            width: sw(0.74),
+            tone: 0.32,
+            jitter: 0.09,
+            taperIn: 4,
+            taperOut: 5,
+            smooth: false,
+          });
+        }
       }
-      for (const run of clipRuns(aPts, (x) => fgTopAt(x) - 5)) {
-        addStroke(horizonEntries, run, 1430, 150, { width: sw(0.95), tone: 0.5, jitter: 0.16, taperIn: 6, taperOut: 8 });
-      }
-      // soft waterline base of Angel Island
-      const baseRun = clipRuns(
-        [
-          { x: acx - half * 0.92, y: ayBase, p: 0.52 },
-          { x: acx + half * 0.92, y: ayBase, p: 0.48 },
-        ],
-        (x) => fgTopAt(x) - 5,
-      );
-      for (const run of baseRun) {
-        addStroke(horizonEntries, run, 1480, 100, { width: sw(0.8), tone: 0.38, jitter: 0.1, taperIn: 4, taperOut: 6, smooth: false });
-      }
-    }
+    });
   }
 
   // 5c. Alcatraz Island on the left bay water (flat-topped rock + cellhouse/lighthouse crown + waterline)
@@ -1479,32 +1565,33 @@ export function buildGoldenGateSketch(width: number, height: number, seed?: numb
       addStroke(
         horizonEntries,
         [
-          { x: cx - half, y: yBase, p: 0.62 },
-          { x: cx - half * 0.72, y: yBase - hPx * 0.72, p: 0.76 },
-          { x: cx - half * 0.25, y: yTop, p: 0.8 },
-          { x: cx + half * 0.12, y: yTop - hPx * 0.22, p: 0.78 }, // lighthouse/watertower peak
-          { x: cx + half * 0.24, y: yTop + hPx * 0.12, p: 0.76 },
-          { x: cx + half * 0.74, y: yBase - hPx * 0.56, p: 0.72 },
-          { x: cx + half, y: yBase, p: 0.58 },
+          { x: cx - half, y: yBase, p: 0.58 },
+          { x: cx - half * 0.72, y: yBase - hPx * 0.72, p: 0.72 },
+          { x: cx - half * 0.25, y: yTop, p: 0.76 },
+          { x: cx + half * 0.12, y: yTop - hPx * 0.22, p: 0.74 }, // lighthouse/watertower peak
+          { x: cx + half * 0.24, y: yTop + hPx * 0.12, p: 0.72 },
+          { x: cx + half * 0.74, y: yBase - hPx * 0.56, p: 0.68 },
+          { x: cx + half, y: yBase, p: 0.54 },
         ],
         1500,
         130,
-        { width: sw(0.95), tone: 0.58, jitter: 0.11, taperIn: 3, taperOut: 4, smooth: false },
+        { width: sw(0.9), tone: 0.52, jitter: 0.11, taperIn: 3, taperOut: 4, smooth: false },
       );
       addStroke(
         horizonEntries,
         [
-          { x: cx - half * 1.08, y: yBase + 0.6, p: 0.66 },
-          { x: cx + half * 1.08, y: yBase + 0.6, p: 0.58 },
+          { x: cx - half * 1.08, y: yBase + 0.6, p: 0.6 },
+          { x: cx + half * 1.08, y: yBase + 0.6, p: 0.52 },
         ],
         1540,
         90,
-        { width: sw(0.85), tone: 0.5, jitter: 0.09, taperIn: 3, taperOut: 4, smooth: false },
+        { width: sw(0.8), tone: 0.44, jitter: 0.09, taperIn: 3, taperOut: 4, smooth: false },
       );
     }
   }
 
-  // 5d. San Francisco peninsula: rolling hills, Presidio dark cypress treeline, curving waterfront & detailed downtown skyline
+  // 5d. San Francisco peninsula: rolling hills, Presidio cypress contour, curving waterfront & airy misty downtown skyline
+  const sfCoastScreen: Pt[] = [];
   {
     const az0 = Math.max(azMin, 102);
     const az1 = Math.min(azMax, 152);
@@ -1513,42 +1600,31 @@ export function buildGoldenGateSketch(width: number, height: number, seed?: numb
     const n = 44;
     for (let i = 0; i <= n; i++) {
       const az = az0 + (i / n) * (az1 - az0);
-      let topEl = -3.4;
-      for (const [lat, lon, hillH, rad] of SF_HILLS) {
-        const [hx, hy] = ll(lat, lon);
-        const dist = Math.hypot(hx, hy);
-        const hAz = Math.atan2(hx, hy) * R2D;
-        const off = dist * Math.abs(az - hAz) * D2R;
-        const z = 14 + hillH * Math.exp(-(off * off) / (2 * rad * rad));
-        const el = Math.atan((z - drop(dist) - CAM_Z) / dist) * R2D;
-        if (el > topEl) topEl = el;
-      }
-      const tipFade = smoothstep(102, 106, az);
-      const tipEl = -2.2 + (topEl + 2.2) * tipFade;
+      const tipEl = sfRidgeElAt(az);
       const [px, py] = projectAzEl(az, tipEl);
-      ridgePts.push({ x: px, y: py, p: 0.62 + (r() - 0.5) * 0.12 });
+      ridgePts.push({ x: px, y: py, p: 0.58 + (r() - 0.5) * 0.12 });
 
-      // Presidio wooded ridge contour (dark cypress & eucalyptus band from Crissy Field toward Fort Point)
+      // Presidio wooded ridge contour (soft cypress band from Crissy Field toward Fort Point)
       if (az >= 121 && az <= 148) {
-        const [tx, ty] = projectAzEl(az, tipEl - 0.55 - 0.15 * Math.sin(az * 0.9));
-        presidioTreePts.push({ x: tx, y: ty, p: 0.58 + (r() - 0.5) * 0.12 });
+        const [tx, ty] = projectAzEl(az, tipEl - 0.52 - 0.14 * Math.sin(az * 0.9));
+        presidioTreePts.push({ x: tx, y: ty, p: 0.52 + (r() - 0.5) * 0.1 });
       }
     }
     for (const run of clipRuns(ridgePts, (x) => fgTopAt(x) - 5)) {
       addStroke(horizonEntries, run, 1460, 220, {
-        width: sw(1.0),
-        tone: 0.46,
-        jitter: 0.22,
+        width: sw(0.92),
+        tone: 0.4,
+        jitter: 0.2,
         taperIn: 10,
         taperOut: 14,
       });
     }
     for (const run of clipRuns(presidioTreePts, (x) => fgTopAt(x) - 5)) {
       addStroke(horizonEntries, run, 1540, 170, {
-        width: sw(0.95),
-        tone: 0.44,
-        jitter: 0.26,
-        taperIn: 8,
+        width: sw(0.86),
+        tone: 0.36,
+        jitter: 0.24,
+        taperIn: 10,
         taperOut: 12,
       });
     }
@@ -1557,77 +1633,63 @@ export function buildGoldenGateSketch(width: number, height: number, seed?: numb
     const coastPts: Point[] = SF_WATERFRONT.map(([lat, lon], idx) => {
       const [cx, cy] = ll(lat, lon);
       const [px, py] = projectWorld(cx, cy, 0, true);
-      return { x: px, y: py, p: 0.6 + 0.16 * (idx / SF_WATERFRONT.length) };
+      sfCoastScreen.push({ x: px, y: py });
+      return { x: px, y: py, p: 0.56 + 0.16 * (idx / SF_WATERFRONT.length) };
     });
     for (const run of clipRuns(coastPts, (x) => fgTopAt(x) - 4)) {
       addStroke(horizonEntries, run, 1560, 210, {
-        width: sw(1.05),
-        tone: 0.52,
-        jitter: 0.18,
+        width: sw(0.96),
+        tone: 0.46,
+        jitter: 0.16,
         taperIn: 10,
         taperOut: 12,
       });
     }
 
-    // Detailed architectural SF downtown skyline (exact world.ts TOWERS: Salesforce, Transamerica, 181 Fremont, 555 Cal, Coit)
-    const towers = SF_SKYLINE_TOWERS.map(([lat, lon, th, halfW, taper]) => {
-      const [tx, ty] = ll(lat, lon);
-      const dist = Math.hypot(tx, ty);
-      const az = Math.atan2(tx, ty) * R2D;
-      const topEl = Math.atan((th - drop(dist) - CAM_Z) / dist) * R2D;
-      const baseEl = Math.atan((28 - drop(dist) - CAM_Z) / dist) * R2D;
-      const [x, yTop] = projectAzEl(az, topEl);
-      const [, yBase] = projectAzEl(az, baseEl);
-      const halfPx = clamp((halfW / dist) * fr.f * 1.15, 1.3 * sc, 5.2 * sc);
-      return { x, yTop, yBase, halfPx, taper, th };
-    })
-      .filter((t) => t.x > w * 0.08 && t.x < w * 0.92)
-      .sort((a, b) => a.x - b.x);
-
-    towers.forEach((t, idx) => {
-      const yB = Math.max(t.yBase, horizonY + 1.5);
+    // Delicate misty 2H SF downtown skyline (exact world.ts TOWERS, seated smoothly into the SF hillside crest)
+    sfTowers.forEach((t, idx) => {
+      const hillY = sfRidgeYAt(t.x);
+      const yB = Math.min(Math.max(t.yBase, horizonY + 1.0), hillY + 2.8 * sc);
       const hPx = yB - t.yTop;
       if (hPx < 2.2) return;
-      const at = 1590 + (idx / Math.max(1, towers.length)) * 270;
+      const at = 1590 + (idx / Math.max(1, sfTowers.length)) * 260;
       const hw = t.halfPx;
       const topHw = hw * (1 - t.taper * 0.88);
       const isHero = t.th >= 230 || t.taper > 0.7;
 
-      // Crisp architectural tower silhouette (pointed spire for Transamerica, domed crown for Salesforce, crisp boxy highrises)
       const outline: Point[] =
         t.taper > 0.7
           ? [
-              // Transamerica Pyramid: unmistakable pointed spire
-              { x: t.x - hw, y: yB, p: 0.66 },
-              { x: t.x, y: t.yTop - 1.5 * sc, p: 0.86 },
-              { x: t.x + hw, y: yB, p: 0.64 },
+              // Transamerica Pyramid: delicate pointed spire rising out of the city mist
+              { x: t.x - hw, y: yB, p: 0.46 },
+              { x: t.x, y: t.yTop - 1.5 * sc, p: 0.82 },
+              { x: t.x + hw, y: yB, p: 0.44 },
             ]
           : [
-              { x: t.x - hw, y: yB, p: 0.64 },
-              { x: t.x - topHw, y: t.yTop, p: 0.82 },
-              { x: t.x + topHw, y: t.yTop, p: 0.78 },
-              { x: t.x + hw, y: yB, p: 0.62 },
+              { x: t.x - hw, y: yB, p: 0.44 },
+              { x: t.x - topHw, y: t.yTop, p: 0.78 },
+              { x: t.x + topHw, y: t.yTop, p: 0.74 },
+              { x: t.x + hw, y: yB, p: 0.42 },
             ];
-      addStroke(horizonEntries, outline, at, 62, {
-        width: sw(isHero ? 0.92 : 0.78),
-        tone: isHero ? 0.56 : 0.44,
-        jitter: 0.06,
-        taperIn: 1.5,
-        taperOut: 2,
+      addStroke(horizonEntries, outline, at, 60, {
+        width: sw(isHero ? 0.84 : 0.68),
+        tone: isHero ? 0.46 : 0.34,
+        jitter: 0.05,
+        taperIn: 2.2,
+        taperOut: 2.6,
         smooth: false,
         step: 1.6,
       });
-      // subtle shadowed side-face vertical stroke on hero towers for crisp downtown depth
-      if (isHero && hPx > 6) {
+      if (isHero && hPx > 7) {
         addStroke(
           horizonEntries,
           [
-            { x: t.x + topHw * 0.45, y: t.yTop + 1.5, p: 0.6 },
-            { x: t.x + hw * 0.55, y: yB - 0.5, p: 0.52 },
+            { x: t.x + topHw * 0.42, y: t.yTop + 1.5, p: 0.54 },
+            { x: t.x + hw * 0.52, y: yB - 0.8, p: 0.4 },
           ],
-          at + 28,
-          44,
-          { width: sw(0.75), tone: 0.36, jitter: 0.05, taperIn: 1, taperOut: 1.5, smooth: false },
+          at + 26,
+          42,
+          { width: sw(0.68), tone: 0.28, jitter: 0.05, taperIn: 1.5, taperOut: 2, smooth: false },
         );
       }
     });
@@ -1738,32 +1800,52 @@ export function buildGoldenGateSketch(width: number, height: number, seed?: numb
   // =========================================================================
   const washes: TimedWash[] = [];
 
-  // 7w-a. Soft airy 2H whisper wash over the Presidio Monterey cypress bluff (far right behind South Tower)
+  // 7w-a. Organic tapered 2H whisper wash nestled between the Presidio ridge and waterfront (zero rectangular cutoff)
   {
-    const pPoly: Pt[] = [];
-    const az0 = Math.max(azMin, 122);
+    const coastSorted = [...sfCoastScreen].sort((a, b) => a.x - b.x);
+    const coastYAt = (sx: number): number => {
+      if (coastSorted.length < 2) return horizonY + 26 * sc;
+      if (sx <= coastSorted[0].x) return coastSorted[0].y;
+      for (let i = 1; i < coastSorted.length; i++) {
+        if (sx <= coastSorted[i].x) {
+          const frac = (sx - coastSorted[i - 1].x) / Math.max(1e-3, coastSorted[i].x - coastSorted[i - 1].x);
+          return coastSorted[i - 1].y + (coastSorted[i].y - coastSorted[i - 1].y) * frac;
+        }
+      }
+      return coastSorted[coastSorted.length - 1].y;
+    };
+
+    const az0 = Math.max(azMin, 118);
     const az1 = Math.min(azMax, 152);
-    const steps = 16;
+    const steps = 18;
+    const upper: Pt[] = [];
+    const lower: Pt[] = [];
     for (let i = 0; i <= steps; i++) {
-      const az = az0 + (i / steps) * (az1 - az0);
-      const [px, py] = projectAzEl(az, -1.65 - 0.12 * Math.sin(az * 0.6));
-      if (px >= -10 && px <= w + 10) pPoly.push({ x: px, y: Math.min(py, fgTopAt(clamp(px, 0, w)) - 3) });
+      const frac = i / steps;
+      const az = az0 + frac * (az1 - az0);
+      const ridgeEl = sfRidgeElAt(az);
+      const [px, topY] = projectAzEl(az, ridgeEl - 0.16);
+      if (px < -10 || px > w + 10) continue;
+      const clipY = fgTopAt(clamp(px, 0, w)) - 3;
+      const yT = Math.min(topY, clipY);
+      const baseY = Math.min(coastYAt(px) - 1, clipY);
+      // gently pinch left tip to zero thickness near Crissy Field so the wash feathers naturally
+      const taper = smoothstep(0.0, 0.28, frac);
+      const yB = yT + Math.max(0.5, (baseY - yT) * taper);
+      upper.push({ x: px, y: yT });
+      lower.push({ x: px, y: yB });
     }
-    for (let i = steps; i >= 0; i--) {
-      const az = az0 + (i / steps) * (az1 - az0);
-      const [px, py] = projectAzEl(az, -3.15);
-      if (px >= -10 && px <= w + 10) pPoly.push({ x: px, y: Math.min(py, fgTopAt(clamp(px, 0, w)) - 3) });
-    }
-    if (pPoly.length >= 6) {
-      const firstP = pPoly[0];
-      const lastP = pPoly[Math.floor(pPoly.length / 2)];
+    const pPoly = [...upper, ...lower.reverse()];
+    if (upper.length >= 4) {
+      const firstP = upper[0];
+      const lastP = upper[upper.length - 1];
       washes.push({
         wash: {
           poly: pPoly,
-          angle: -5 * D2R,
+          angle: -6 * D2R,
           from: { x: firstP.x, y: firstP.y },
-          to: { x: lastP.x, y: lastP.y + 18 * sc },
-          density: 0.14,
+          to: { x: lastP.x, y: lastP.y + 22 * sc },
+          density: 0.1,
           seed: nextSeed(),
         },
         step: { at: 1620, dur: 280 },
@@ -1829,7 +1911,9 @@ export function buildGoldenGateSketch(width: number, height: number, seed?: numb
   {
     const frameFade = (x: number, y: number) =>
       smoothstep(0, w * 0.03, x) * smoothstep(0, w * 0.04, w - x) * smoothstep(0, Math.max(5, h * 0.025), h - y);
-    const inMass = (x: number, y: number) => x > 1 && x < w - 1 && y < h - 1 && y > fgTopAt(x) + 1.5 * sc;
+    const inHeadland = (x: number, y: number) =>
+      x > 1 && x < w - 1 && y > hillAt(x) + 1.5 * sc && y < Math.min(h - 1, brushAt(x) - 1.5 * sc);
+    const inBrush = (x: number, y: number) => x > 1 && x < w - 1 && y < h - 1 && y > brushAt(x) + 1.5 * sc;
 
     type HatchStroke = {
       x: number;
@@ -1839,6 +1923,7 @@ export function buildGoldenGateSketch(width: number, height: number, seed?: numb
       shade: number;
       cross: boolean;
       widthScale: number;
+      mass: "headland" | "brush";
     };
     const batches: HatchStroke[][] = [];
 
@@ -1851,7 +1936,7 @@ export function buildGoldenGateSketch(width: number, height: number, seed?: numb
       shade: number,
       baseLen: number,
       spacing: number,
-      opts: { cross?: boolean; insetExtra?: number; widthScale?: number } = {},
+      opts: { cross?: boolean; insetExtra?: number; widthScale?: number; mass?: "headland" | "brush" } = {},
     ) => {
       const span = x1 - x0;
       if (span < 4) return;
@@ -1873,6 +1958,7 @@ export function buildGoldenGateSketch(width: number, height: number, seed?: numb
           shade,
           cross: !!opts.cross,
           widthScale: opts.widthScale ?? 1,
+          mass: opts.mass ?? "headland",
         });
       }
       batches.push(group);
@@ -1953,7 +2039,7 @@ export function buildGoldenGateSketch(width: number, height: number, seed?: numb
         const lean = (52 + r() * 18) * D2R;
         const angle = (x: number) => Math.PI - lean + 0.55 * Math.atan(slopeAt(brushY, x));
         const len = (18 + 38 * shade ** 1.35) * sc;
-        addCluster(x0, x1, brushAt, angle, shade, len, (4.8 - 1.4 * shade) * sc);
+        addCluster(x0, x1, brushAt, angle, shade, len, (4.8 - 1.4 * shade) * sc, { mass: "brush" });
       }
 
       // Deep lower-left cross-hatching in the shadowed coyote brush shoulder (left ~55% of frame)
@@ -1973,7 +2059,7 @@ export function buildGoldenGateSketch(width: number, height: number, seed?: numb
           shade * 0.86,
           (18 + 26 * shade) * sc,
           (5.4 - 1.2 * shade) * sc,
-          { cross: true, insetExtra: 4 + i * 2, widthScale: 0.85 },
+          { cross: true, insetExtra: 4 + i * 2, widthScale: 0.85, mass: "brush" },
         );
       }
     }
@@ -1996,7 +2082,7 @@ export function buildGoldenGateSketch(width: number, height: number, seed?: numb
             p: (0.78 - 0.38 * q * q) * (0.86 + r() * 0.22),
           });
         }
-        const run = longestRun(pts, inMass);
+        const run = longestRun(pts, s.mass === "brush" ? inBrush : inHeadland);
         if (run.length < 3) continue;
         const dur = 18 + s.len * 0.48;
         addStroke(hatchEntries, run, at, dur, {

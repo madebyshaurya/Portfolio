@@ -15,10 +15,10 @@ export const ATMOS = {
   top: 6460e3, // 100 km: deep twilight is lit from up there
   rayleigh: [5.802e-6, 13.558e-6, 33.1e-6] as Vec3,
   rayleighH: 8000,
-  // coastal haze: heavier than Bruneton's clear-air value, as over the Golden
-  // Gate (visibility around 45-50 km on a clear day)
-  mie: 2.0e-5,
-  mieExt: 2.0e-5 / 0.9,
+  // coastal haze: clear Pacific marine air over the Golden Gate, letting high
+  // sky hold clean cerulean while low coastal mist softens the bay horizon
+  mie: 1.55e-5,
+  mieExt: 1.55e-5 / 0.9,
   mieH: 1200,
   mieG: 0.76,
   // ozone: absorbs orange-red, keeps twilight's zenith blue
@@ -165,7 +165,7 @@ const TWI_TABLE: [number, number][] = [
   [-1, 0], [-3, 0.6], [-4.5, 2.2], [-6, 1.9], [-7, 0.9], [-8, 0.3], [-9, 0.1], [-10, 0.032], [-11, 0.011], [-12, 0.0045],
   [-14, 0.0012], [-16, 0.0004], [-18, 0.0001], [-19, 0],
 ];
-export const TWI_RGB: Vec3 = [0.6, 0.95, 2.3];
+export const TWI_RGB: Vec3 = [0.76, 0.96, 2.28];
 /** the multiple-scattering residual at the zenith (relative radiance) for a sun at altDeg */
 export function twilightZenith(altDeg: number) {
   const t = TWI_TABLE;
