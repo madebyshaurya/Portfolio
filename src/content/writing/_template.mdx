@@ -1,0 +1,42 @@
+{/*
+  The starting point for a post, and a sample of everything a post can use, so
+  the look is kept while there are no posts. It isn't listed in index.ts, so it
+  has no page. To preview it, list it there with draft: true and open
+  /writing/_template in `npm run dev`.
+*/}
+
+export const metadata = {
+  title: "A title, in sentence case",
+  date: "2026-10-18",
+  summary: "one line, lowercase, for the list, the homepage and the feed.",
+  tags: ["hardware", "swift"],
+  draft: true,
+};
+
+the first paragraph sets the scene. the body is set in Newsreader, the reading serif, and the headings in Geist. keep paragraphs short.
+
+a word with a note on it<Sidenote>sidenotes sit in the margin on a wide screen and open under the line on a phone.</Sidenote> reads like this, and <Sc>yc</Sc> sets small capitals. keys look like <Kbd>⌘ K</Kbd>.
+
+<Specs>
+  <Spec k="brain">Seeed XIAO RP2040</Spec>
+  <Spec k="firmware">QMK</Spec>
+</Specs>
+
+## a section
+
+text under a heading. headings link to themselves.
+
+```ts title="example.ts"
+export const answer = 42;
+```
+
+<Callout label="note">a callout, for the one thing a reader shouldn't miss.</Callout>
+
+<PullQuote cite="someone">one pull quote a post, at most.</PullQuote>
+
+{/*
+  Images: import them at the top (import shot from "./my-post/shot.jpg") and
+  use <Figure src={shot} alt="…" caption="…" wide />. Live pieces from the
+  site go in <Embed caption="…">…</Embed>. Small interactive demos are built
+  from src/components/writing/demos/kit.tsx.
+*/}

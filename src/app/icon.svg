@@ -1,3 +1,12 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">
+  <!-- white paper with one quick pencil loop on it, like the loops the story draws -->
   <rect width="32" height="32" rx="7" fill="#ffffff" />
+  <path
+    d="M17.6 7.4C11.6 6.9 6.6 10.2 6.3 15.3c-.3 5 4.2 8.9 10 8.9 5.7 0 9.6-3.3 9.5-7.9-.1-4.7-4.3-8.2-10.1-8.4-2.4-.1-4.4.5-5.8 1.5"
+    fill="none"
+    stroke="#3d3d40"
+    stroke-opacity="0.88"
+    stroke-width="2.3"
+    stroke-linecap="round"
+  />
 </svg>

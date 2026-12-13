@@ -1,46 +1,20 @@
 @import "tailwindcss";
-@import "tw-animate-css";
-@import "shadcn/tailwind.css";
-
-@custom-variant dark (&:is(.dark *));
 
 @theme inline {
   --color-background: var(--background);
   --color-foreground: var(--foreground);
-  --font-sans: var(--font-geist-sans);
-  --font-mono: var(--font-geist-mono);
-  --font-pixel: var(--font-geist-pixel-square);
+  --color-border: var(--border);
+  --color-ring: var(--ring);
+  /* the one text face (layout.tsx), and the pencil hand for margin notes (story/fonts.ts) */
+  --font-sans: var(--font-text), ui-sans-serif, system-ui, sans-serif;
+  --font-hand: var(--font-pencil), cursive;
+  /* the writing pages' faces load with those pages (writing/fonts.ts) */
+  --font-mono: var(--font-geist-mono, ui-monospace), ui-monospace, SFMono-Regular, Menlo, monospace;
+  /* titles: Geist Serif, a display face (one weight, regular) */
+  --font-title: var(--font-geist-serif-regular, serif), serif;
   --font-editorial: var(--font-editorial);
   --font-heading: var(--font-editorial);
-  --color-sidebar-ring: var(--sidebar-ring);
-  --color-sidebar-border: var(--sidebar-border);
-  --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
-  --color-sidebar-accent: var(--sidebar-accent);
-  --color-sidebar-primary-foreground: var(--sidebar-primary-foreground);
-  --color-sidebar-primary: var(--sidebar-primary);
-  --color-sidebar-foreground: var(--sidebar-foreground);
-  --color-sidebar: var(--sidebar);
-  --color-chart-5: var(--chart-5);
-  --color-chart-4: var(--chart-4);
-  --color-chart-3: var(--chart-3);
-  --color-chart-2: var(--chart-2);
-  --color-chart-1: var(--chart-1);
-  --color-ring: var(--ring);
-  --color-input: var(--input);
-  --color-border: var(--border);
-  --color-destructive: var(--destructive);
-  --color-accent-foreground: var(--accent-foreground);
-  --color-accent: var(--accent);
-  --color-muted-foreground: var(--muted-foreground);
-  --color-muted: var(--muted);
-  --color-secondary-foreground: var(--secondary-foreground);
-  --color-secondary: var(--secondary);
-  --color-primary-foreground: var(--primary-foreground);
-  --color-primary: var(--primary);
-  --color-popover-foreground: var(--popover-foreground);
-  --color-popover: var(--popover);
-  --color-card-foreground: var(--card-foreground);
-  --color-card: var(--card);
+  /* the corners of the two windows (the light, the bridge) and the writing pages' cards */
   --radius-sm: calc(var(--radius) * 0.6);
   --radius-md: calc(var(--radius) * 0.8);
   --radius-lg: var(--radius);
@@ -53,89 +27,38 @@
 :root {
   --background: oklch(1 0 0);
   --foreground: oklch(0.145 0 0);
-  --card: oklch(1 0 0);
-  --card-foreground: oklch(0.145 0 0);
-  --popover: oklch(1 0 0);
-  --popover-foreground: oklch(0.145 0 0);
-  --primary: oklch(0.205 0 0);
-  --primary-foreground: oklch(0.985 0 0);
-  --secondary: oklch(0.97 0 0);
-  --secondary-foreground: oklch(0.205 0 0);
-  --muted: oklch(0.97 0 0);
-  --muted-foreground: oklch(0.556 0 0);
-  --accent: oklch(0.97 0 0);
-  --accent-foreground: oklch(0.205 0 0);
-  --destructive: oklch(0.577 0.245 27.325);
   --border: oklch(0.922 0 0);
-  --input: oklch(0.922 0 0);
   --ring: oklch(0.708 0 0);
-  --chart-1: oklch(0.87 0 0);
-  --chart-2: oklch(0.556 0 0);
-  --chart-3: oklch(0.439 0 0);
-  --chart-4: oklch(0.371 0 0);
-  --chart-5: oklch(0.269 0 0);
   --radius: 0.625rem;
-  --sidebar: oklch(0.985 0 0);
-  --sidebar-foreground: oklch(0.145 0 0);
-  --sidebar-primary: oklch(0.205 0 0);
-  --sidebar-primary-foreground: oklch(0.985 0 0);
-  --sidebar-accent: oklch(0.97 0 0);
-  --sidebar-accent-foreground: oklch(0.205 0 0);
-  --sidebar-border: oklch(0.922 0 0);
-  --sidebar-ring: oklch(0.708 0 0);
-}
-
-.dark {
-  --background: oklch(0.145 0 0);
-  --foreground: oklch(0.985 0 0);
-  --card: oklch(0.205 0 0);
-  --card-foreground: oklch(0.985 0 0);
-  --popover: oklch(0.205 0 0);
-  --popover-foreground: oklch(0.985 0 0);
-  --primary: oklch(0.922 0 0);
-  --primary-foreground: oklch(0.205 0 0);
-  --secondary: oklch(0.269 0 0);
-  --secondary-foreground: oklch(0.985 0 0);
-  --muted: oklch(0.269 0 0);
-  --muted-foreground: oklch(0.708 0 0);
-  --accent: oklch(0.269 0 0);
-  --accent-foreground: oklch(0.985 0 0);
-  --destructive: oklch(0.704 0.191 22.216);
-  --border: oklch(1 0 0 / 10%);
-  --input: oklch(1 0 0 / 15%);
-  --ring: oklch(0.556 0 0);
-  --chart-1: oklch(0.87 0 0);
-  --chart-2: oklch(0.556 0 0);
-  --chart-3: oklch(0.439 0 0);
-  --chart-4: oklch(0.371 0 0);
-  --chart-5: oklch(0.269 0 0);
-  --sidebar: oklch(0.205 0 0);
-  --sidebar-foreground: oklch(0.985 0 0);
-  --sidebar-primary: oklch(0.488 0.243 264.376);
-  --sidebar-primary-foreground: oklch(0.985 0 0);
-  --sidebar-accent: oklch(0.269 0 0);
-  --sidebar-accent-foreground: oklch(0.985 0 0);
-  --sidebar-border: oklch(1 0 0 / 10%);
-  --sidebar-ring: oklch(0.556 0 0);
 }
 
 @layer base {
   * {
     @apply border-border outline-ring/50;
   }
+  /* selected text shaded in, as if gone over with the side of the same pencil */
+  ::selection {
+    background-color: rgb(57 55 53 / 0.15);
+    color: #18181b;
+  }
+  :focus-visible {
+    outline: 2px solid #18181b;
+    outline-offset: 2px;
+  }
   body {
     @apply bg-background text-foreground;
   }
   html {
     @apply font-sans;
+    /* the other pages sit on stone, so an overscroll past either end shows stone too */
+    background-color: var(--color-stone-100);
+  }
+  /* the homepage is white paper, to its edges */
+  html:has([data-page="home"]) {
+    background-color: #fff;
   }
 }
 
-.scrollbar-hide::-webkit-scrollbar {
-  display: none;
-}
-
-/* Scale-on-press for interactive elements */
 @layer base {
   h1, h2, h3 {
     text-wrap: balance;
@@ -145,57 +68,84 @@
   }
 }
 
-/* Tactile press feedback — 0.97 is the sweet spot */
-.press-scale {
-  transition-property: transform, color, background-color, border-color, opacity;
-  transition-duration: 150ms;
-  transition-timing-function: cubic-bezier(0.23, 1, 0.32, 1);
+/*
+ * Pencil (story/pencil-layer.tsx). Until the layer has measured the text, or
+ * without JS, links keep a plain faint underline; once the pencil has drawn
+ * its own line under them, that one steps aside.
+ */
+.pl-link {
+  border-radius: 2px;
+  text-decoration-line: underline;
+  text-decoration-thickness: 1px;
+  text-decoration-color: rgb(24 24 27 / 0.25);
+  text-underline-offset: 4px;
 }
-.press-scale:active:not(:disabled) {
-  transform: scale(0.97);
+[data-pencil-layer][data-ready] .pl-link {
+  text-decoration-color: transparent;
+}
+/* a fine ring, close at the sides so it keeps off a quote mark beside the link, and clear of the
+   letters above and of the pencil line below (inline padding grows the ring's box without moving
+   any text); a link with a scribble under it gets a ring round the scribble too */
+.pl-link:focus-visible,
+[data-pencil-layer] button:focus-visible {
+  outline-width: 1.5px;
+  outline-offset: 1px;
+  padding-block: 2px 4px;
+}
+.pl-link[data-pl-cover]:focus-visible {
+  padding-bottom: 6px;
+}
+/* where a margin note makes room for itself inline (the layer sets its width), and the break
+   after it, so the note ends its line as an aside and the next sentence starts fresh */
+.pl-slot {
+  display: inline-block;
+  width: 0;
+}
+.pl-slot[data-break] + .pl-br::before {
+  content: "\A";
+  white-space: pre;
+}
+/* a little room each side of a phrase with a loop round it, so the loop keeps 3px or more off
+   its neighbours and passes between the last letter and any comma after it */
+.pl-loop {
+  padding-inline: 0.44em 0.48em;
+}
+.pl-svg {
+  position: absolute;
+  overflow: visible;
+  mix-blend-mode: multiply;
+  transition: filter 200ms ease;
+}
+/* a mark over a link, pressed darker while the link is pointed at */
+.pl-svg[data-hot] {
+  filter: brightness(0.45);
+}
+/* the caption's small grey links take a lighter hand than the story's */
+.pl-quiet .pl-svg {
+  opacity: 0.7;
 }
 
-/* iOS-style halo for live indicators (replaces Tailwind's flat opacity pulse) */
-@keyframes presence-ping {
-  0% {
-    transform: scale(1);
-    opacity: 0.55;
+/* Printed, the page is a letter: the story and its signature, nothing else (the
+   two pictures and the "?" stay home). The pencil marks are laid over the
+   screen's line breaks, which paper doesn't share, so links print with a
+   plain line instead */
+@media print {
+  main {
+    padding: 0;
   }
-  80%,
-  100% {
-    transform: scale(2.6);
-    opacity: 0;
+  .pl-svg {
+    display: none;
   }
-}
-
-/* iOS-style "nope" wiggle for rejected input (profanity / too long) */
-@keyframes input-shake {
-  0%,
-  100% {
-    transform: translateX(0);
+  .pl-slot {
+    width: 0 !important;
   }
-  15% {
-    transform: translateX(-6px);
+  [data-pencil-layer][data-ready] .pl-link {
+    text-decoration-color: rgb(24 24 27 / 0.3);
   }
-  30% {
-    transform: translateX(5px);
-  }
-  45% {
-    transform: translateX(-4px);
-  }
-  60% {
-    transform: translateX(3px);
-  }
-  75% {
-    transform: translateX(-2px);
-  }
-}
-.animate-shake {
-  animation: input-shake 0.5s cubic-bezier(0.36, 0.07, 0.19, 0.97);
 }
 
 /* Respect users who ask for less motion — neutralize CSS anim/transitions.
-   JS-driven motion (pixelate intro, live cursors, confetti) is gated in code. */
+   JS-driven motion (the pencil, the light, the bridge) is gated in code. */
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,

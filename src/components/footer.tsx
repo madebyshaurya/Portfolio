@@ -1,101 +1,81 @@
-"use client";
+import Link from "next/link";
+import type { ReactNode } from "react";
+import { site, socials } from "@/components/story/content";
+import { posts } from "@/content/writing";
 
-import { useState } from "react";
-import { FaGithub, FaLinkedinIn, FaXTwitter } from "react-icons/fa6";
-import { HiOutlineMail } from "react-icons/hi";
+const onPaper =
+  "relative rounded-[2px] text-zinc-500 decoration-zinc-300 underline-offset-4 transition-colors duration-200 after:absolute after:-inset-x-2 after:-inset-y-3 after:content-[''] hover:text-zinc-900 hover:underline focus-visible:outline-[1.5px] focus-visible:outline-offset-[3px] focus-visible:outline-zinc-900";
 
-const links = [
-  {
-    label: "github",
-    href: "https://github.com/madebyshaurya",
-    icon: FaGithub,
-    color: "#333",
-    glow: "rgba(51,51,51,0.4)",
-  },
-  {
-    label: "x",
-    href: "https://x.com/madebyshaurya",
-    icon: FaXTwitter,
-    color: "#000",
-    glow: "rgba(0,0,0,0.35)",
-  },
-  {
-    label: "linkedin",
-    href: "https://linkedin.com/in/shauryaguptaaa",
-    icon: FaLinkedinIn,
-    color: "#0A66C2",
-    glow: "rgba(10,102,194,0.4)",
-  },
-  {
-    label: "email",
-    href: "mailto:shaurya50211@gmail.com",
-    icon: HiOutlineMail,
-    color: "#EA4335",
-    glow: "rgba(234,67,53,0.4)",
-  },
-];
-
-function SocialLink({
-  link,
-}: {
-  link: (typeof links)[number];
-}) {
-  const [hovered, setHovered] = useState(false);
+/**
+ * The end of the page. With a scene, the picture itself, edge to edge and
+ * nothing written on it: the page simply ends in the view. Without one (the
+ * writing pages, the 404), a quiet row of links.
+ */
+export function Footer({ scene, children }: { scene?: ReactNode; children?: ReactNode } = {}) {
+  if (scene) {
+    return (
+      // on a phone the same 4:5 as the light at the top, so the page opens and closes on one shape
+      <footer aria-label="The Golden Gate" className="relative isolate aspect-[4/5] w-full overflow-hidden bg-white sm:aspect-auto sm:h-[clamp(380px,64svh,680px)] print:hidden">
+        <p className="sr-only">The Golden Gate Bridge from the Marin Headlands, lit as it is right now.</p>
+        <div aria-hidden data-scene="golden-gate" className="absolute inset-0">
+          {scene}
+        </div>
+        {/* whatever sits on the picture (the "?") */}
+        {children}
+      </footer>
+    );
+  }
 
   return (
-    <a
-      href={link.href}
-      target="_blank"
-      rel="noopener noreferrer"
-      className="press-scale flex items-center gap-1.5"
-      onMouseEnter={() => setHovered(true)}
-      onMouseLeave={() => setHovered(false)}
-    >
-      <link.icon
-        className="w-3.5 h-3.5"
-        style={{
-          color: hovered ? link.color : "#a1a1aa",
-          filter: hovered ? `drop-shadow(0 0 6px ${link.glow})` : "none",
-          transform: hovered ? "scale(1.15)" : "scale(1)",
-          transition: "color 200ms cubic-bezier(0.23,1,0.32,1), filter 200ms cubic-bezier(0.23,1,0.32,1), transform 200ms cubic-bezier(0.23,1,0.32,1)",
-        }}
-      />
-      <span
-        className="text-xs"
-        style={{
-          color: hovered ? link.color : "#a1a1aa",
-          transition: "color 200ms cubic-bezier(0.23,1,0.32,1)",
-        }}
-      >
-        {link.label}
-      </span>
-    </a>
+    <footer className="px-6 pb-8 pt-10 sm:px-10">
+      <div className="mx-auto flex max-w-[540px] flex-wrap items-baseline justify-between gap-x-6 gap-y-3 text-[13px]">
+        <Elsewhere className={onPaper} />
+        <p className="text-zinc-500">
+          <span suppressHydrationWarning>
+            &copy; {new Date().getFullYear()} {site.name}
+          </span>
+        </p>
+      </div>
+    </footer>
   );
 }
 
-export function Footer() {
+/**
+ * The socials, and writing once there's something to read. With `pencil`, each
+ * link is handed to the PencilLayer around it, which draws a pencil line under
+ * it on hover (and nothing at rest).
+ */
+export function Elsewhere({ className, pencil = false }: { className: string; pencil?: boolean }) {
   return (
-    <div className="sticky z-0 bottom-0 left-0 w-full bg-stone-100 overflow-hidden">
-      <div className="relative px-6 sm:px-10 py-8 flex items-end justify-between h-44">
-        <div className="flex gap-5 relative z-10">
-          {links.map((link) => (
-            <SocialLink key={link.label} link={link} />
-          ))}
-        </div>
-        <span className="text-xs text-zinc-300 relative z-10">
-          &copy; {new Date().getFullYear()}
-        </span>
-
-        <span
-          className="absolute bottom-0 left-1/2 -translate-x-1/2 translate-y-[30%] text-[100px] sm:text-[180px] leading-none font-[family-name:var(--font-geist-pixel-square)] select-none pointer-events-none whitespace-nowrap"
-          style={{
-            color: "transparent",
-            WebkitTextStroke: "1px rgba(0,0,0,0.06)",
-          }}
-        >
-          shaurya
-        </span>
-      </div>
-    </div>
+    <nav aria-label="Elsewhere">
+      <ul role="list" className="flex flex-wrap gap-x-5 gap-y-2">
+        {socials.map(({ text, href }) => {
+          const away = href.startsWith("http");
+          return (
+            <li key={text}>
+              <a
+                href={href}
+                target={away ? "_blank" : undefined}
+                // "me": the profiles are his, so they can vouch for this page and it for them
+                rel={away ? "me noopener noreferrer" : undefined}
+                data-pl={pencil ? `elsewhere-${text}` : undefined}
+                data-pl-bare={pencil ? "" : undefined}
+                className={className}
+              >
+                {text}
+                {away && <span className="sr-only"> (opens in a new tab)</span>}
+              </a>
+            </li>
+          );
+        })}
+        {posts.length > 0 && (
+          <li>
+            <Link href="/writing" data-pl={pencil ? "elsewhere-writing" : undefined} data-pl-bare={pencil ? "" : undefined} className={className}>
+              writing
+            </Link>
+          </li>
+        )}
+      </ul>
+    </nav>
   );
 }

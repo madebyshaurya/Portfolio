@@ -1,0 +1,427 @@
+/*
+ * The reading column. Body text is a serif (Newsreader, sized optically) on
+ * the white card; headings, captions and anything you operate stay in Geist.
+ * Spacing is a flow: every child of the article is spaced from the one before,
+ * so MDX never has to think about margins.
+ */
+
+.article {
+  --ink: #27272a;
+  --ink-strong: #18181b;
+  --ink-soft: #71717a;
+  --rule: #ececee;
+  --accent: #ff5a1f;
+  counter-reset: sidenote figure;
+  font-family: var(--font-reading), Georgia, "Times New Roman", serif;
+  font-optical-sizing: auto;
+  font-size: 17.5px;
+  line-height: 1.66;
+  color: var(--ink);
+  font-variant-numeric: oldstyle-nums proportional-nums;
+  font-kerning: normal;
+  text-rendering: optimizeLegibility;
+  hanging-punctuation: first;
+  overflow-wrap: break-word;
+}
+@media (min-width: 640px) {
+  .article { font-size: 18.5px; line-height: 1.65; }
+}
+
+/* ---- rhythm ------------------------------------------------------------------ */
+.article > * { margin: 0; }
+.article > * + * { margin-top: 1.05em; }
+.article > * + .h2 { margin-top: 2.9em; }
+.article > * + .h3 { margin-top: 2em; }
+.article > .h2 + *,
+.article > .h3 + * { margin-top: 0.6em; }
+.article > [data-block] { margin-top: 2.1em; }
+.article > [data-block] + * { margin-top: 2.1em; }
+.article > [data-block] + .h2 { margin-top: 2.9em; }
+
+/* blocks that are wider than the text, on screens that have the room */
+@media (min-width: 768px) {
+  .article > [data-wide] { margin-inline: -3.25rem; }
+}
+
+/* ---- the first letter: a drop cap, once per post ----------------------------- */
+.article > p:first-of-type::first-letter {
+  text-transform: uppercase;
+  color: var(--ink-strong);
+  font-weight: 500;
+  float: left;
+  font-size: 3.5em;
+  line-height: 0.8;
+  margin: 0.075em 0.1em 0 -0.02em;
+}
+@supports (initial-letter: 3) or (-webkit-initial-letter: 3) {
+  .article > p:first-of-type::first-letter {
+    float: none;
+    font-size: inherit;
+    line-height: inherit;
+    margin: 0 0.14em 0 0;
+    -webkit-initial-letter: 3;
+    initial-letter: 3;
+  }
+}
+
+/* ---- headings: Geist, with a hairline running off to the right ---------------------- */
+.h2,
+.h3 {
+  font-family: var(--font-geist-sans), system-ui, sans-serif;
+  color: var(--ink-strong);
+  letter-spacing: -0.012em;
+  font-variant-numeric: normal;
+  scroll-margin-top: 5rem;
+  text-wrap: balance;
+}
+.h2 {
+  display: flex;
+  align-items: center;
+  gap: 0.9rem;
+  font-size: 17px;
+  line-height: 1.3;
+  font-weight: 600;
+}
+.h2::after {
+  content: "";
+  flex: 1 1 2rem;
+  min-width: 2rem;
+  height: 1px;
+  background: var(--rule);
+}
+.h3 { font-size: 15.5px; line-height: 1.35; font-weight: 600; }
+.anchor {
+  position: relative;
+  color: inherit;
+  text-decoration: none;
+  border-radius: 4px;
+}
+.anchor::before {
+  content: "#";
+  position: absolute;
+  left: -1.05em;
+  top: 0;
+  color: #a1a1aa;
+  font-weight: 400;
+  opacity: 0;
+  transition: opacity 160ms cubic-bezier(0.23, 1, 0.32, 1);
+}
+.anchor:hover::before,
+.anchor:focus-visible::before { opacity: 1; }
+.anchor:focus-visible { outline: 2px solid #18181b; outline-offset: 3px; }
+
+/* ---- inline things ---------------------------------------------------------------------- */
+.article strong { font-weight: 600; color: var(--ink-strong); }
+.article em { font-style: italic; }
+
+/* links get a hand-drawn underline, a little uneven, that warms up on hover */
+.link {
+  color: var(--ink-strong);
+  text-decoration: none;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 60 6' preserveAspectRatio='none'%3E%3Cpath d='M0.5 3.6C9 2.7 15 4.1 24 3.3S40 2.6 47 3.5 55 3.9 59.5 3' fill='none' stroke='%23a1a1aa' stroke-width='1.15' stroke-linecap='round'/%3E%3C/svg%3E");
+  background-repeat: repeat-x;
+  background-position: 0 100%;
+  background-size: 60px 6px;
+  padding-bottom: 3px;
+  transition: color 180ms cubic-bezier(0.23, 1, 0.32, 1);
+  border-radius: 2px;
+}
+.link:hover {
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 60 6' preserveAspectRatio='none'%3E%3Cpath d='M0.5 3.6C9 2.7 15 4.1 24 3.3S40 2.6 47 3.5 55 3.9 59.5 3' fill='none' stroke='%23ff5a1f' stroke-width='1.4' stroke-linecap='round'/%3E%3C/svg%3E");
+}
+.link:focus-visible { outline: 2px solid #18181b; outline-offset: 2px; }
+
+.code {
+  font-family: var(--font-geist-mono), ui-monospace, monospace;
+  font-size: 0.8em;
+  font-variant-numeric: normal;
+  padding: 0.12em 0.34em;
+  border-radius: 5px;
+  background: #f4f4f5;
+  box-shadow: inset 0 0 0 1px #e9e9ec;
+  color: #3f3f46;
+  white-space: nowrap;
+}
+
+/* small capitals, for acronyms in running text */
+.sc {
+  font-variant-caps: all-small-caps;
+  font-variant-numeric: lining-nums;
+  letter-spacing: 0.045em;
+}
+
+/* ---- lists: the homepage's dash ------------------------------------------------------------- */
+.ul,
+.ol { padding-left: 1.45em; }
+.ul { list-style: none; }
+.ul > li { position: relative; }
+.ul > li::before {
+  content: "—";
+  position: absolute;
+  left: -1.45em;
+  color: #c4c4c9;
+}
+.ol { list-style: decimal; }
+.ol > li::marker {
+  font-family: var(--font-geist-mono), ui-monospace, monospace;
+  font-size: 0.78em;
+  color: #a1a1aa;
+}
+.ul > li + li,
+.ol > li + li { margin-top: 0.45em; }
+.ul > li > p,
+.ol > li > p { margin: 0; }
+
+.quote {
+  padding-left: 1.1em;
+  border-left: 1.5px solid #d4d4d8;
+  color: #52525b;
+  font-style: italic;
+}
+
+.hr {
+  border: 0;
+  height: auto;
+  text-align: center;
+  color: #c4c4c9;
+  overflow: visible;
+}
+.hr::after {
+  content: "· · ·";
+  letter-spacing: 0.6em;
+  font-size: 0.9em;
+}
+
+/* the one place the type gets loud: a pulled line, in the reading face's display size */
+.pull {
+  margin-block: 2.4em;
+  padding-left: 1.1rem;
+  border-left: 1.5px solid var(--ink-strong);
+  font-size: 1.42em;
+  line-height: 1.28;
+  font-style: italic;
+  letter-spacing: -0.012em;
+  color: var(--ink-strong);
+  text-wrap: balance;
+}
+.pull cite {
+  display: block;
+  margin-top: 0.7rem;
+  font-family: var(--font-geist-mono), ui-monospace, monospace;
+  font-style: normal;
+  font-size: 11.5px;
+  letter-spacing: 0;
+  color: var(--ink-soft);
+}
+
+/* ---- sidenotes ------------------------------------------------------------------------------
+ * A numbered mark in the text. On narrow screens it is a toggle that opens the
+ * note under the line; on wide ones the note sits in the right margin, beside
+ * the line it belongs to, and the mark is just a number.
+ */
+.sn { counter-increment: sidenote; }
+.snRef {
+  position: relative;
+  cursor: pointer;
+  border-radius: 4px;
+}
+.snToggle {
+  position: absolute;
+  inset: 0;
+  opacity: 0;
+  margin: 0;
+  cursor: pointer;
+}
+.snNum {
+  font-family: var(--font-geist-mono), ui-monospace, monospace;
+  font-size: 0.6em;
+  font-weight: 500;
+  color: var(--accent);
+  vertical-align: super;
+  line-height: 0;
+  padding: 0 0.12em 0 0.08em;
+}
+.snNum::after { content: counter(sidenote); }
+.snRef:has(.snToggle:focus-visible) { outline: 2px solid #18181b; outline-offset: 2px; }
+.snNote {
+  display: none;
+  font-family: var(--font-geist-sans), system-ui, sans-serif;
+  font-size: 13.5px;
+  line-height: 1.55;
+  font-style: normal;
+  font-variant-numeric: normal;
+  color: var(--ink-soft);
+  text-wrap: pretty;
+}
+.snNote::before {
+  content: counter(sidenote);
+  font-family: var(--font-geist-mono), ui-monospace, monospace;
+  font-size: 10.5px;
+  color: var(--accent);
+  margin-right: 0.5em;
+}
+.snRef:has(.snToggle:checked) + .snNote {
+  display: block;
+  margin: 0.55em 0 0.75em;
+  padding: 0.7em 0.9em;
+  border-radius: 10px;
+  background: #fafaf9;
+  box-shadow: inset 0 0 0 1px #f0efed;
+}
+@media (min-width: 1280px) {
+  .snRef { cursor: default; }
+  .snToggle { display: none; }
+  .snNote,
+  .snRef:has(.snToggle:checked) + .snNote {
+    display: block;
+    float: right;
+    clear: right;
+    position: relative;
+    width: 13rem;
+    margin: 0.35em -16rem 0.6em 0;
+    padding: 0;
+    background: none;
+    box-shadow: none;
+  }
+}
+
+/* ---- figures ---------------------------------------------------------------------------- */
+.figure { counter-increment: figure; }
+.narrow .frame { max-width: 22rem; margin-inline: auto; }
+
+/* a live component from elsewhere on the site keeps its own type, not the post's */
+.embed {
+  font-family: var(--font-geist-sans), system-ui, sans-serif;
+  font-size: 14px;
+  line-height: 1.5;
+  font-style: normal;
+  font-variant-numeric: normal;
+  color: #18181b;
+  text-rendering: auto;
+}
+.frame {
+  overflow: hidden;
+  border-radius: 12px;
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.06), 0 1px 2px -1px rgba(0, 0, 0, 0.06), 0 2px 4px rgba(0, 0, 0, 0.04);
+  background: #fff;
+}
+.frame img { display: block; width: 100%; height: auto; }
+.caption {
+  margin-top: 0.75rem;
+  font-family: var(--font-geist-mono), ui-monospace, monospace;
+  font-size: 12px;
+  line-height: 1.55;
+  font-variant-numeric: normal;
+  color: var(--ink-soft);
+  text-align: center;
+  text-wrap: balance;
+  padding-inline: 0.5rem;
+}
+
+/* ---- code blocks -------------------------------------------------------------------------- */
+.block {
+  border-radius: 12px;
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.06), 0 1px 2px -1px rgba(0, 0, 0, 0.06), 0 2px 4px rgba(0, 0, 0, 0.04);
+  background: #fff;
+  overflow: hidden;
+  font-variant-numeric: normal;
+}
+.blockHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  padding: 0.55rem 0.9rem;
+  border-bottom: 1px solid #f1f1f3;
+  background: #fcfcfc;
+  font-family: var(--font-geist-mono), ui-monospace, monospace;
+  font-size: 11.5px;
+  color: #71717a;
+}
+.blockHead span:last-child { color: #a1a1aa; }
+.pre {
+  margin: 0;
+  padding: 0.85rem 0.95rem 0.95rem;
+  overflow-x: auto;
+  font-family: var(--font-geist-mono), ui-monospace, monospace;
+  font-size: 12.5px;
+  line-height: 1.7;
+  color: #3f3f46;
+  tab-size: 2;
+  font-variant-ligatures: none;
+  -webkit-overflow-scrolling: touch;
+}
+.pre code { font: inherit; }
+.tkC { color: #a1a1aa; }
+.tkK { color: #18181b; font-weight: 500; }
+.tkS { color: #c2410c; }
+.tkN { color: #3155a8; }
+.tkF { color: #18181b; }
+.tkP { color: #a1a1aa; }
+
+/* ---- callouts ---------------------------------------------------------------------------- */
+.callout {
+  padding: 0.85rem 1rem 0.95rem;
+  border-radius: 12px;
+  background: #fafaf9;
+  box-shadow: inset 0 0 0 1px #f0efed;
+  font-family: var(--font-geist-sans), system-ui, sans-serif;
+  font-size: 15px;
+  line-height: 1.6;
+  font-variant-numeric: normal;
+  color: #52525b;
+}
+.callout > * + * { margin-top: 0.6em; }
+.calloutLabel {
+  display: block;
+  margin-bottom: 0.3rem;
+  font-family: var(--font-geist-mono), ui-monospace, monospace;
+  font-size: 10.5px;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: #a1a1aa;
+}
+
+/* ---- keys and spec sheets --------------------------------------------------------------- */
+.kbd {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 1.6em;
+  height: 1.5em;
+  padding: 0 0.4em;
+  border-radius: 6px;
+  background: #fff;
+  box-shadow: inset 0 0 0 1px #e4e4e7, inset 0 -1.5px 0 #e4e4e7, 0 1px 1px rgba(0, 0, 0, 0.04);
+  font-family: var(--font-geist-mono), ui-monospace, monospace;
+  font-size: 0.68em;
+  font-variant-numeric: normal;
+  color: #3f3f46;
+  vertical-align: 0.12em;
+  white-space: nowrap;
+}
+
+.specs {
+  display: grid;
+  grid-template-columns: minmax(6.5rem, max-content) 1fr;
+  column-gap: 1.5rem;
+  font-family: var(--font-geist-sans), system-ui, sans-serif;
+  font-size: 14.5px;
+  line-height: 1.5;
+  font-variant-numeric: normal;
+  border-top: 1px solid var(--rule);
+}
+.specs > div { display: contents; }
+.specs dt,
+.specs dd {
+  margin: 0;
+  padding: 0.6rem 0;
+  border-bottom: 1px solid var(--rule);
+}
+.specs dt {
+  font-family: var(--font-geist-mono), ui-monospace, monospace;
+  font-size: 11.5px;
+  line-height: 1.95;
+  color: #a1a1aa;
+}
+.specs dd { color: #3f3f46; }

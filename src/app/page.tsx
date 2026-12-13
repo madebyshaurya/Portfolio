@@ -1,258 +1,78 @@
-"use client";
+import type { Viewport } from "next";
+import { Colophon } from "@/components/colophon";
+import { Dappled } from "@/components/dappled/dappled";
+import { Elsewhere, Footer } from "@/components/footer";
+import { GoldenGate } from "@/components/goldengate/golden-gate";
+import { site, socials } from "@/components/story/content";
+import { PencilLayer } from "@/components/story/pencil-layer";
+import { Story } from "@/components/story/story";
+import { WritingList } from "@/components/writing/writing-list";
+import { posts } from "@/content/writing";
 
-import { useEffect, useRef, useState } from "react";
-import {
-  animate,
-  useMotionValue,
-  useMotionValueEvent,
-  useReducedMotion,
-} from "motion/react";
-import { EASE_OUT, DURATION } from "@/lib/motion";
-import { Footer } from "@/components/footer";
-import { MixedFontName } from "@/components/mixed-font-name";
-import { Presence } from "@/components/presence";
-import { ProjectsHoverModal } from "@/components/ui/services-with-animated-hover-modal";
-import { LinkPreview } from "@/components/ui/link-preview";
-import { LiveClock } from "@/components/live-clock";
-import { LiveAge } from "@/components/live-age";
-import { useStars } from "@/hooks/use-stars";
-import { TextHighlighter } from "@/components/fancy/text/text-highlighter";
-import TextRotate from "@/components/fancy/text/text-rotate";
-import PixelateSvgFilter from "@/components/fancy/filter/pixelate-svg-filter";
-import { motion, AnimatePresence } from "motion/react";
-import { useLiveCursors, LiveCursors } from "@/components/live-cursors";
+// the browser's own chrome in the page's white
+export const viewport: Viewport = { themeColor: "#ffffff" };
 
-const quotes = [
-  { text: "the best way to predict the future is to build it.", author: "alan kay" },
-  { text: "stay hungry, stay foolish.", author: "steve jobs" },
-  { text: "move fast and break things.", author: "mark zuckerberg" },
-  { text: "the people who are crazy enough to think they can change the world are the ones who do.", author: "steve jobs" },
-  { text: "make something people want.", author: "paul graham" },
-  { text: "done is better than perfect.", author: "sheryl sandberg" },
-  { text: "if you're not embarrassed by the first version, you shipped too late.", author: "reid hoffman" },
-];
+/** the reading column */
+const column = "mx-auto w-full max-w-[540px]";
 
-function RotatingQuotes() {
-  return (
-    <div className="space-y-2">
-      <div
-        className="text-lg sm:text-xl text-zinc-300 italic h-[3.5em] sm:h-[2.5em] flex items-start"
-        style={{ fontFamily: "var(--font-editorial)" }}
-      >
-        <span className="mr-1">&ldquo;</span>
-        <TextRotate
-          texts={quotes.map((q) => q.text)}
-          rotationInterval={4000}
-          initial={{ opacity: 0, y: 8, filter: "blur(4px)" }}
-          animate={{ opacity: 1, y: 0, filter: "blur(0px)" }}
-          exit={{ opacity: 0, y: -8, filter: "blur(4px)" }}
-          transition={{ type: "spring", duration: 0.6, bounce: 0 }}
-          staggerDuration={0.02}
-          splitBy="words"
-        />
-      </div>
-      <div className="h-5 overflow-hidden">
-        <TextRotate
-          texts={quotes.map((q) => `— ${q.author}`)}
-          rotationInterval={4000}
-          mainClassName="text-xs text-zinc-300"
-          initial={{ opacity: 0 }}
-          animate={{ opacity: 1 }}
-          exit={{ opacity: 0 }}
-          transition={{ duration: 0.3 }}
-        />
-      </div>
-    </div>
-  );
-}
+// (the ::after grows each link's tap target to about 40 px tall without moving the line;
+// the pencil layer around them draws the underline on hover)
+const caption =
+  "relative rounded-[2px] text-zinc-500 transition-colors duration-200 after:absolute after:-inset-x-2 after:-inset-y-3 after:content-[''] hover:text-zinc-900 focus-visible:text-zinc-900 focus-visible:outline-[1.5px] focus-visible:outline-offset-[3px] focus-visible:outline-zinc-900";
 
-const stagger = (i: number, reduce = false) =>
-  reduce
-    ? {
-        initial: { opacity: 0 },
-        animate: { opacity: 1 },
-        transition: { duration: 0.001 },
-      }
-    : {
-        initial: { opacity: 0, y: 10, filter: "blur(6px)" },
-        animate: { opacity: 1, y: 0, filter: "blur(0px)" },
-        transition: {
-          delay: 0.12 + i * 0.09,
-          duration: DURATION.slow,
-          ease: EASE_OUT,
-        },
-      };
+/** who the page is about, for search engines: the person, his work, and his profiles */
+const person = {
+  "@context": "https://schema.org",
+  "@type": "Person",
+  name: site.name,
+  url: "https://www.shauryag.com",
+  jobTitle: "Founding Engineer",
+  worksFor: { "@type": "Organization", name: "Trident", url: "https://tridentsecurity.io" },
+  sameAs: socials.filter((s) => s.href.startsWith("http")).map((s) => s.href),
+};
 
+/**
+ * The homepage, and the whole site: sunlight through a tree as you arrive
+ * (the real sun where he lives, or the street lamp at night), his name and
+ * links under it like a caption, his story in a narrow column with pencil
+ * marks on it, and at the very end the Golden Gate, lit the way it is right
+ * now, edge to edge.
+ */
 export default function Home() {
-  const pixelSize = useMotionValue(12);
-  const [size, setSize] = useState(12);
-  const [isAnimating, setIsAnimating] = useState(true);
-  const cardRef = useRef<HTMLDivElement>(null);
-
-  const { cursors, presence, toasts } = useLiveCursors(cardRef);
-  const stars = useStars();
-  const prefersReduced = useReducedMotion() ?? false;
-
-  useMotionValueEvent(pixelSize, "change", (latest) => {
-    setSize(latest);
-  });
-
-  useEffect(() => {
-    // Skip the pixelate reveal entirely for reduced-motion visitors.
-    if (prefersReduced) return;
-    const controls = animate(pixelSize, 1, {
-      duration: 1,
-      ease: "easeOut",
-      onComplete: () => setIsAnimating(false),
-    });
-    return controls.stop;
-  }, [pixelSize, prefersReduced]);
-
-  const showPixelate = isAnimating && !prefersReduced;
-
   return (
-    <div className="bg-stone-100">
-      {showPixelate && (
-        <PixelateSvgFilter id="page-pixelate" size={size} />
-      )}
-
-      {/* Live cursors from other visitors — hidden for reduced-motion */}
-      {!prefersReduced && (
-        <AnimatePresence>
-          <LiveCursors cursors={cursors} />
-        </AnimatePresence>
-      )}
-
-      {/* White card — sits above the sticky footer */}
-      <div className="relative z-10 p-3 sm:p-6">
-        <div
-          ref={cardRef}
-          className="w-full rounded-2xl sm:rounded-3xl bg-white shadow-[0_1px_3px_rgba(0,0,0,0.04),0_0_0_1px_rgba(0,0,0,0.02)] flex flex-col"
-          style={{
-            filter: showPixelate ? "url(#page-pixelate)" : undefined,
-          }}
-        >
-        <div className="flex-1 px-6 sm:px-10 py-12 sm:py-16 max-w-2xl">
-          {/* Name + presence */}
-          <motion.div {...stagger(0, prefersReduced)}>
-            <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-2 sm:gap-4">
-              <h1 className="text-4xl sm:text-5xl tracking-tight text-zinc-900 leading-[1.1]">
-                <MixedFontName name="Shaurya Gupta" />
-              </h1>
-              <div className="sm:mt-2 shrink-0">
-                <Presence count={presence.count} countries={presence.countries} toasts={toasts} />
-              </div>
-            </div>
-            <p className="mt-4 max-w-md text-sm leading-relaxed text-zinc-500">
-              <LiveAge />, toronto, building autonomous cybersecurity agents @{" "}
-              <a
-                href="https://tridentsecurity.io"
-                target="_blank"
-                rel="noopener noreferrer"
-                className="font-medium text-zinc-900 underline decoration-zinc-300 underline-offset-2 transition-colors duration-200 hover:decoration-zinc-900"
-              >
-                Trident
-              </a>
-            </p>
-          </motion.div>
-
-          {/* Live clock */}
-          <motion.div className="mt-5" {...stagger(1, prefersReduced)}>
-            <LiveClock />
-          </motion.div>
-
-          <div className="mt-10 mb-8 h-px bg-zinc-100" />
-
-          {/* Projects */}
-          <motion.section {...stagger(2, prefersReduced)}>
-            <ProjectsHoverModal />
-          </motion.section>
-
-          <div className="mt-10 mb-8 h-px bg-zinc-100" />
-
-          {/* A few things */}
-          <motion.section {...stagger(3, prefersReduced)}>
-            <h2 className="text-xs text-zinc-400 tracking-wide uppercase mb-5">
-              A few things
-            </h2>
-            <ul className="space-y-3 text-sm text-zinc-500 leading-relaxed">
-              <li>
-                — won the{" "}
-                <LinkPreview
-                  url="https://developer.apple.com/swift-student-challenge/"
-                  className="inline"
-                >
-                  <TextHighlighter
-                    triggerType="hover"
-                    direction="ltr"
-                    className="cursor-pointer text-zinc-900"
-                    highlightColor="#e2e8f0"
-                    transition={{ type: "spring", duration: 0.6, bounce: 0 }}
-                  >
-                    swift student challenge
-                  </TextHighlighter>
-                </LinkPreview>{" "}
-                at 13. got invited to wwdc. met tim cook at apple park.
-              </li>
-              <li>
-                — got the{" "}
-                <LinkPreview
-                  url="https://buildspace.so"
-                  className="inline"
-                >
-                  <TextHighlighter
-                    triggerType="hover"
-                    direction="ltr"
-                    className="cursor-pointer text-zinc-900"
-                    highlightColor="#e2e8f0"
-                    transition={{ type: "spring", duration: 0.6, bounce: 0 }}
-                  >
-                    buildspace s5
-                  </TextHighlighter>
-                </LinkPreview>{" "}
-                grant. $5k for ace it.
-              </li>
-              <li>
-                —{" "}
-                <LinkPreview
-                  url="https://github.com/madebyshaurya/SpendSmart"
-                  className="inline"
-                >
-                  <TextHighlighter
-                    triggerType="hover"
-                    direction="ltr"
-                    className="cursor-pointer text-zinc-900"
-                    highlightColor="#e2e8f0"
-                    transition={{ type: "spring", duration: 0.6, bounce: 0 }}
-                  >
-                    spendsmart
-                  </TextHighlighter>
-                </LinkPreview>{" "}
-                got 1.5m+ views on twitter. {stars.toLocaleString()} stars on
-                github.
-              </li>
-              <li>
-                — been to apple park, a bunch of hackathons, and one yc event.
-              </li>
-              <li>
-                — also do robotics, hardware (arduino, pcb design), and 3d
-                modeling.
-              </li>
-            </ul>
-          </motion.section>
-
-          <div className="mt-10 mb-8 h-px bg-zinc-100" />
-
-          {/* Rotating quotes */}
-          <motion.section {...stagger(4, prefersReduced)}>
-            <RotatingQuotes />
-          </motion.section>
-        </div>
+    <div data-page="home" className="flex min-h-svh flex-1 flex-col bg-white">
+      <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: JSON.stringify(person).replace(/</g, "\\u003c") }} />
+      <div className="px-3 pt-3 sm:px-4 sm:pt-4 print:hidden">
+        <div className="relative">
+          <div role="img" aria-label="Leaf shadows moving on a wall, lit by the sun, or after dark by a street lamp">
+            <Dappled tone="paper" className="aspect-[4/5] w-full rounded-2xl sm:aspect-auto sm:h-[clamp(380px,62svh,700px)] sm:rounded-[20px]" />
+          </div>
+          {/* hairline edge so a sunlit wall doesn't bleed ambiguously into the white paper */}
+          <div aria-hidden className="pointer-events-none absolute inset-0 rounded-2xl shadow-[inset_0_0_0_1px_rgb(24_24_27/0.06)] sm:rounded-[20px]" />
+          <Colophon picture="light" />
         </div>
       </div>
 
-      {/* Sticky footer — reveals as you scroll past the card */}
-      <Footer />
+      <main className="px-6 pb-28 sm:pb-36">
+        <header className={`${column} mt-4 flex flex-wrap items-baseline justify-between gap-x-6 gap-y-1 sm:mt-5`}>
+          <h1 className="text-[14px] font-medium leading-6 text-zinc-900">{site.name}</h1>
+          <PencilLayer className="pl-quiet text-[13px] leading-6">
+            <Elsewhere className={caption} pencil />
+          </PencilLayer>
+        </header>
+
+        <Story className={`${column} mt-12 text-[16px] leading-[1.55] text-zinc-900 sm:mt-16`} />
+
+        {posts.length > 0 && (
+          <div id="writing" className={`${column} mt-24`}>
+            <WritingList limit={3} />
+          </div>
+        )}
+      </main>
+
+      <Footer scene={<GoldenGate look="paint" className="absolute inset-0" />}>
+        <Colophon picture="bridge" />
+      </Footer>
     </div>
   );
 }
