@@ -453,19 +453,47 @@ export function LivePresence() {
       }, base + jitter);
     };
 
+    // a scroll moves the page under a still pointer, so the next send must not be swallowed by the deadzone
+    let forceNext = false;
+
     const flushMove = () => {
       flushTimer = 0;
       if (dead || onlineCountRef.current <= 1 || !lastLocalPtrRef.current.active) return;
       const { x, y } = lastLocalPtrRef.current;
-      if (Math.hypot(x - lastSentX, y - lastSentY) < SEND_DEADZONE_PX) return;
+      if (!forceNext && Math.hypot(x - lastSentX, y - lastSentY) < SEND_DEADZONE_PX) return;
+      forceNext = false;
       lastSentAt = performance.now();
       lastSentX = x;
       lastSentY = y;
       sendPointerNow(x, y, "m");
     };
 
+    // throttled send of the local pointer (~30 Hz), with a trailing flush so the last position always lands
+    const queueMove = (force = false) => {
+      if (force) forceNext = true;
+      if (dead || onlineCountRef.current <= 1 || !lastLocalPtrRef.current.active) return;
+      const elapsed = performance.now() - lastSentAt;
+      if (elapsed < SEND_INTERVAL_MS) {
+        if (!flushTimer) flushTimer = window.setTimeout(flushMove, SEND_INTERVAL_MS - elapsed);
+        return;
+      }
+      window.clearTimeout(flushTimer);
+      flushMove();
+    };
+
+    const sendClick = (x: number, y: number) => {
+      lastLocalPtrRef.current = { x, y, active: true };
+      if (onlineCountRef.current <= 1) return;
+      window.clearTimeout(flushTimer);
+      flushTimer = 0;
+      forceNext = false;
+      lastSentAt = performance.now();
+      lastSentX = x;
+      lastSentY = y;
+      sendPointerNow(x, y, "k");
+    };
+
     const onPointerMove = (e: PointerEvent) => {
-      if (e.pointerType === "touch") return;
       lastLocalPtrRef.current = { x: e.clientX, y: e.clientY, active: true };
       // wake the loop when the pointer crosses into or out of a cursor's hover radius
       if (peersRef.current.size > 0) {
@@ -478,32 +506,23 @@ export function LivePresence() {
           }
         }
       }
-      if (onlineCountRef.current <= 1) return;
-      const now = performance.now();
-      const elapsed = now - lastSentAt;
-      if (elapsed < SEND_INTERVAL_MS) {
-        if (!flushTimer) flushTimer = window.setTimeout(flushMove, SEND_INTERVAL_MS - elapsed);
-        return;
-      }
-      if (Math.hypot(e.clientX - lastSentX, e.clientY - lastSentY) < SEND_DEADZONE_PX) return;
-      window.clearTimeout(flushTimer);
-      flushTimer = 0;
-      lastSentAt = now;
-      lastSentX = e.clientX;
-      lastSentY = e.clientY;
-      sendPointerNow(e.clientX, e.clientY, "m");
+      queueMove();
     };
 
     const onPointerDown = (e: PointerEvent) => {
-      if (e.button !== 0 && e.pointerType !== "touch") return;
-      lastLocalPtrRef.current = { x: e.clientX, y: e.clientY, active: true };
-      if (onlineCountRef.current <= 1) return;
-      window.clearTimeout(flushTimer);
-      flushTimer = 0;
-      lastSentAt = performance.now();
-      lastSentX = e.clientX;
-      lastSentY = e.clientY;
-      sendPointerNow(e.clientX, e.clientY, "k");
+      if (e.pointerType === "touch") {
+        // on a phone the finger is the cursor: it lands here, and a tap (not a scroll) gets the ripple on pointerup
+        lastLocalPtrRef.current = { x: e.clientX, y: e.clientY, active: true };
+        queueMove(true);
+        return;
+      }
+      if (e.button !== 0) return;
+      sendClick(e.clientX, e.clientY);
+    };
+
+    // touch pointerup only fires for taps; a swipe that scrolls ends in pointercancel instead
+    const onPointerUp = (e: PointerEvent) => {
+      if (e.pointerType === "touch") sendClick(e.clientX, e.clientY);
     };
 
     const onAway = () => {
@@ -511,6 +530,17 @@ export function LivePresence() {
       flushTimer = 0;
       lastLocalPtrRef.current.active = false;
       sendJson({ t: "a" });
+    };
+
+    // a lifted finger also "leaves"; only a mouse or pen leaving the window means away
+    const onPointerLeave = (e: PointerEvent) => {
+      if (e.pointerType !== "touch") onAway();
+    };
+
+    // wheel, trackpad and a phone's momentum scroll move the page under a pointer that isn't moving
+    const onScroll = () => {
+      refreshRects();
+      queueMove(true);
     };
 
     const onVisChange = () => {
@@ -535,8 +565,9 @@ export function LivePresence() {
     connect();
     window.addEventListener("pointermove", onPointerMove, { passive: true });
     window.addEventListener("pointerdown", onPointerDown, { passive: true });
-    document.addEventListener("pointerleave", onAway, { passive: true });
-    window.addEventListener("scroll", refreshRects, { passive: true });
+    window.addEventListener("pointerup", onPointerUp, { passive: true });
+    document.addEventListener("pointerleave", onPointerLeave, { passive: true });
+    window.addEventListener("scroll", onScroll, { passive: true });
     window.addEventListener("resize", refreshRects, { passive: true });
     document.addEventListener("visibilitychange", onVisChange);
     window.addEventListener("online", onOnline);
@@ -553,8 +584,9 @@ export function LivePresence() {
       reduceMq.removeEventListener("change", onReduceChange);
       window.removeEventListener("pointermove", onPointerMove);
       window.removeEventListener("pointerdown", onPointerDown);
-      document.removeEventListener("pointerleave", onAway);
-      window.removeEventListener("scroll", refreshRects);
+      window.removeEventListener("pointerup", onPointerUp);
+      document.removeEventListener("pointerleave", onPointerLeave);
+      window.removeEventListener("scroll", onScroll);
       window.removeEventListener("resize", refreshRects);
       document.removeEventListener("visibilitychange", onVisChange);
       window.removeEventListener("online", onOnline);
