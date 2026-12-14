@@ -34,6 +34,9 @@ type PeerPhysics = {
   ty: number;
   angle: number;
   opacity: number;
+  /** where it's drawn: the real spot, or pinned to the screen edge nearest them */
+  sx: number;
+  sy: number;
   inView: boolean;
   initialized: boolean;
   lastMoveAt: number;
@@ -50,6 +53,8 @@ const SEND_INTERVAL_MS = 33; // ~30 Hz max outbound when peers are present
 const SEND_DEADZONE_PX = 1.5;
 const IDLE_DIM_MS = 8_000; // still reading: dim a little, never vanish while they're here
 const PROXIMITY_PX = 36;
+const EDGE_INSET_PX = 6; // off-screen visitors rest this far inside the screen edge
+const EDGE_OPACITY = 0.5;
 const SPRING_K = 290;
 const SPRING_D = 32; // critically damped (~2 * sqrt(290) = 34)
 const RIPPLE_MS = 460;
@@ -78,7 +83,8 @@ function GlobeGlyph({ size = 12 }: { size?: number }) {
 /**
  * Other visitors' cursors, live, over PartyServer (Cloudflare Durable Objects).
  * Each is just a colour-coded pointer; bring your own cursor near one
- * and its flag and country open beside it. Nothing else on the page: no count,
+ * and its flag and country open beside it. Someone reading another part of the
+ * page rests faintly on the nearest screen edge, pointing toward them. No count,
  * no list. Cursors are mapped in semantic page coordinates, so they land on
  * the same leaf, word or tower across screen sizes and scroll offsets, and
  * the spring loop stops itself once they settle.
@@ -161,10 +167,18 @@ export function LivePresence() {
           peer.angle += (targetAngle - peer.angle) * Math.min(1, dt * 14);
         }
 
+        // off-screen visitors rest faintly on the nearest screen edge, pointing toward where they are
+        const vw = rectsRef.current?.vw ?? window.innerWidth;
+        const vh = rectsRef.current?.vh ?? window.innerHeight;
+        peer.sx = Math.min(vw - EDGE_INSET_PX, Math.max(EDGE_INSET_PX, peer.x));
+        peer.sy = Math.min(vh - EDGE_INSET_PX, Math.max(EDGE_INSET_PX, peer.y));
+        const onEdge = peer.sx !== peer.x || peer.sy !== peer.y;
+        const rot = !onEdge ? 0 : peer.y > vh - EDGE_INSET_PX ? 180 : peer.x > vw - EDGE_INSET_PX ? 90 : 0;
+
         const age = now - peer.lastMoveAt;
         const ptr = lastLocalPtrRef.current;
-        const near = ptr.active && Math.hypot(ptr.x - peer.x, ptr.y - peer.y) <= PROXIMITY_PX;
-        const targetOpacity = !peer.inView ? 0 : near || age < IDLE_DIM_MS ? 1 : 0.6;
+        const near = ptr.active && Math.hypot(ptr.x - peer.sx, ptr.y - peer.sy) <= PROXIMITY_PX;
+        const targetOpacity = near ? 1 : onEdge ? EDGE_OPACITY : age < IDLE_DIM_MS ? 1 : 0.6;
         peer.opacity += (targetOpacity - peer.opacity) * Math.min(1, dt * (targetOpacity > peer.opacity ? 12 : 5.5));
         if (Math.abs(targetOpacity - peer.opacity) < 0.008) peer.opacity = targetOpacity;
 
@@ -184,7 +198,7 @@ export function LivePresence() {
           anyBusy = true;
         }
 
-        el.style.transform = `translate3d(${peer.x.toFixed(2)}px, ${peer.y.toFixed(2)}px, 0)`;
+        el.style.transform = `translate3d(${peer.sx.toFixed(2)}px, ${peer.sy.toFixed(2)}px, 0)`;
         el.style.opacity = peer.opacity.toFixed(3);
         const wasNear = el.dataset.near === "1";
         if (near !== wasNear) {
@@ -193,7 +207,19 @@ export function LivePresence() {
         }
         const arrow = el.firstElementChild as HTMLElement | null;
         if (arrow) {
-          arrow.style.transform = peer.angle === 0 ? "" : `rotate(${peer.angle.toFixed(2)}deg)`;
+          const turn = rot !== 0 ? rot : peer.angle;
+          arrow.style.transform = turn === 0 ? "" : `rotate(${turn.toFixed(2)}deg)`;
+        }
+        // keep the country label on screen: flip it left near the right edge, lift it at the bottom edge
+        const label = el.lastElementChild as HTMLElement | null;
+        if (label && label !== arrow) {
+          const lx = peer.sx > vw - 140 ? `calc(-100% - ${rot === 0 ? 14 : 36}px)` : "0px";
+          const ly = rot === 180 ? "-40px" : "0px";
+          const key = `${lx} ${ly}`;
+          if (label.dataset.at !== key) {
+            label.dataset.at = key;
+            label.style.translate = key === "0px 0px" ? "" : key;
+          }
         }
       }
 
@@ -319,6 +345,8 @@ export function LivePresence() {
           ty: pt.y,
           angle: 0,
           opacity: 0,
+          sx: pt.x,
+          sy: pt.y,
           inView: pt.inView,
           initialized: false,
           lastMoveAt: seenAt,
@@ -499,7 +527,7 @@ export function LivePresence() {
       if (peersRef.current.size > 0) {
         for (const peer of peersRef.current.values()) {
           const el = domRefs.current.get(peer.id);
-          const near = Math.hypot(e.clientX - peer.x, e.clientY - peer.y) <= PROXIMITY_PX;
+          const near = Math.hypot(e.clientX - peer.sx, e.clientY - peer.sy) <= PROXIMITY_PX;
           if (near !== (el?.dataset.near === "1")) {
             wakeSpringRef.current();
             break;
