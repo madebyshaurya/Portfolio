@@ -1,19 +1,16 @@
 "use client";
 
-import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import {
   accentFor,
   clientToZone,
-  fullCountryLabel,
-  isValidCountry,
   measurePageRects,
   resolvePresenceUrl,
   shortCountryLabel,
   toFlag,
   zoneToClient,
   type ActiveZone,
-  type CountryCount,
   type PageRects,
   type ServerMessage,
 } from "./protocol";
@@ -57,9 +54,6 @@ const PROXIMITY_PX = 36;
 const SPRING_K = 290;
 const SPRING_D = 32; // critically damped (~2 * sqrt(290) = 34)
 const RIPPLE_MS = 460;
-const STORAGE_KEY = "shauryag:cursors";
-const MAX_VISIBLE_FLAGS = 4;
-const MAX_CARD_COUNTRIES = 6;
 
 function GlobeGlyph({ size = 12 }: { size?: number }) {
   return (
@@ -83,37 +77,18 @@ function GlobeGlyph({ size = 12 }: { size?: number }) {
 }
 
 /**
- * Real-time multiplayer presence and live country-tagged cursors over
- * PartyServer (Cloudflare Durable Objects).
- *
- * Mounts:
- * 1. A whisper-minimal translucent glass pill in the bottom-right corner of the
- *    dappled hero card (bookend twin of the Golden Gate's SF weather pill) that
- *    expands into a live country list + cursor visibility toggle; and
- * 2. A demand-driven, zero-idle-CPU spring cursor overlay portaled to body,
- *    mapped in semantic page coordinates so cursors align to the exact leaf,
- *    essay word, or Golden Gate tower across screen sizes and scroll offsets.
+ * Other visitors' cursors, live, over PartyServer (Cloudflare Durable Objects).
+ * Each is just a small colour-coded pointer; bring your own cursor near one
+ * and its flag and country open beside it. Nothing else on the page: no count,
+ * no list. Cursors are mapped in semantic page coordinates, so they land on
+ * the same leaf, word or tower across screen sizes and scroll offsets, and
+ * the spring loop stops itself once they settle.
  */
 export function LivePresence() {
-  const [connected, setConnected] = useState(false);
-  const [heroReady, setHeroReady] = useState(false);
-  const [onlineCount, setOnlineCount] = useState(0);
-  const [countries, setCountries] = useState<CountryCount[]>([]);
-  const [selfCountry, setSelfCountry] = useState("XX");
   const [peerList, setPeerList] = useState<PeerMeta[]>([]);
   const [ripples, setRipples] = useState<RippleItem[]>([]);
-  const [showCursors, setShowCursors] = useState(true);
 
-  // expandable badge state (identical interaction contract to SfBadge)
-  const [pinned, setPinned] = useState(false);
-  const [hovered, setHovered] = useState(false);
-  const [focused, setFocused] = useState(false);
-  const [heroActive, setHeroActive] = useState(true);
-  const id = useId();
-  const rootRef = useRef<HTMLDivElement>(null);
-  const btnRef = useRef<HTMLButtonElement>(null);
-
-  // mutable refs for 60 fps demand-driven physics with zero React re-renders per frame
+  // mutable refs for the demand-driven spring loop; no React renders per frame
   const peersRef = useRef<Map<string, PeerPhysics>>(new Map());
   const domRefs = useRef<Map<string, HTMLDivElement>>(new Map());
   const rectsRef = useRef<PageRects | null>(null);
@@ -122,88 +97,9 @@ export function LivePresence() {
   const idleTimerRef = useRef(0);
   const rippleSeqRef = useRef(0);
   const reducedRef = useRef(false);
-  const showCursorsRef = useRef(true);
   const onlineCountRef = useRef(0);
   const lastLocalPtrRef = useRef<{ x: number; y: number; active: boolean }>({ x: 0, y: 0, active: false });
   const wsRef = useRef<WebSocket | null>(null);
-
-  const badgeVisible = connected && heroReady && onlineCount > 0;
-  const open = badgeVisible && heroActive && (pinned || hovered || focused);
-
-  useEffect(() => {
-    const raf = window.requestAnimationFrame(() => {
-      try {
-        if (window.sessionStorage.getItem(STORAGE_KEY) === "off") {
-          setShowCursors(false);
-          showCursorsRef.current = false;
-        }
-      } catch {
-        /* ignore */
-      }
-    });
-    return () => window.cancelAnimationFrame(raf);
-  }, []);
-
-  // fade the badge in smoothly ONLY once the dappled hero begins developing
-  useEffect(() => {
-    const hero = document.querySelector<HTMLElement>("[data-hero-frame]");
-    if (!hero) return;
-
-    const syncPhase = () => {
-      const phase = hero.querySelector("[data-phase]")?.getAttribute("data-phase");
-      setHeroReady(phase === "developing" || phase === "developed");
-    };
-    syncPhase();
-
-    const mo = new MutationObserver(syncPhase);
-    mo.observe(hero, { subtree: true, childList: true, attributes: true, attributeFilter: ["data-phase"] });
-
-    const io = new IntersectionObserver(
-      ([entry]) => {
-        const vis = !!entry?.isIntersecting && entry.intersectionRatio >= 0.15;
-        setHeroActive(vis);
-        if (!vis) {
-          setPinned(false);
-          setHovered(false);
-          setFocused(false);
-        }
-      },
-      { threshold: [0, 0.15] },
-    );
-    io.observe(hero);
-
-    return () => {
-      mo.disconnect();
-      io.disconnect();
-    };
-  }, []);
-
-  // Escape & outside pointerdown dismissal for the expanded presence card
-  useEffect(() => {
-    if (!open) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key !== "Escape") return;
-      setPinned(false);
-      setHovered(false);
-      setFocused(false);
-      if (rootRef.current?.contains(document.activeElement) && document.activeElement !== btnRef.current) {
-        btnRef.current?.focus();
-      }
-    };
-    const onDown = (e: PointerEvent) => {
-      if (!rootRef.current?.contains(e.target as Node)) {
-        setPinned(false);
-        setHovered(false);
-        setFocused(false);
-      }
-    };
-    document.addEventListener("keydown", onKey);
-    document.addEventListener("pointerdown", onDown);
-    return () => {
-      document.removeEventListener("keydown", onKey);
-      document.removeEventListener("pointerdown", onDown);
-    };
-  }, [open]);
 
   const syncPeerList = useCallback(() => {
     const next: PeerMeta[] = [];
@@ -216,7 +112,7 @@ export function LivePresence() {
   const scheduleIdleCheck = useCallback((wake: () => void) => {
     window.clearTimeout(idleTimerRef.current);
     idleTimerRef.current = 0;
-    if (peersRef.current.size === 0 || !showCursorsRef.current) return;
+    if (peersRef.current.size === 0) return;
     const now = performance.now();
     let soonest = Infinity;
     for (const p of peersRef.current.values()) {
@@ -229,12 +125,12 @@ export function LivePresence() {
     }
   }, []);
 
-  // single demand-driven rAF spring integrator; self-stops at 0 rAF/s once all cursors settle
+  // single demand-driven rAF spring integrator; stops itself once every cursor settles
   const wakeSpringRef = useRef<() => void>(() => {});
   useEffect(() => {
     const step = (now: number) => {
       rafRef.current = 0;
-      if (document.hidden || !showCursorsRef.current || peersRef.current.size === 0) return;
+      if (document.hidden || peersRef.current.size === 0) return;
 
       const dt = lastFrameRef.current > 0 ? Math.min(0.05, Math.max(0.001, (now - lastFrameRef.current) / 1000)) : 1 / 60;
       lastFrameRef.current = now;
@@ -249,19 +145,13 @@ export function LivePresence() {
           continue;
         }
 
-        if (!peer.initialized) {
+        if (!peer.initialized || reduced) {
           peer.x = peer.tx;
           peer.y = peer.ty;
           peer.vx = 0;
           peer.vy = 0;
           peer.angle = 0;
           peer.initialized = true;
-        } else if (reduced) {
-          peer.x = peer.tx;
-          peer.y = peer.ty;
-          peer.vx = 0;
-          peer.vy = 0;
-          peer.angle = 0;
         } else {
           const ax = (peer.tx - peer.x) * SPRING_K - peer.vx * SPRING_D;
           const ay = (peer.ty - peer.y) * SPRING_K - peer.vy * SPRING_D;
@@ -319,7 +209,7 @@ export function LivePresence() {
     };
 
     const wake = () => {
-      if (rafRef.current || document.hidden || !showCursorsRef.current || peersRef.current.size === 0) return;
+      if (rafRef.current || document.hidden || peersRef.current.size === 0) return;
       lastFrameRef.current = performance.now();
       rafRef.current = window.requestAnimationFrame(step);
     };
@@ -367,7 +257,7 @@ export function LivePresence() {
         peer.tx = pt.x;
         peer.ty = pt.y;
         peer.inView = pt.inView;
-        // snap vertically on scroll so remote cursors stay glued to the page without rubber-banding
+        // snap on scroll so remote cursors stay glued to the page without rubber-banding
         if (peer.initialized) {
           peer.x = pt.x;
           peer.y = pt.y;
@@ -453,7 +343,7 @@ export function LivePresence() {
     };
 
     const spawnRipple = (id: string, z: ActiveZone, u: number, v: number) => {
-      if (!showCursorsRef.current || reducedRef.current || document.hidden) return;
+      if (reducedRef.current || document.hidden) return;
       const r = rectsRef.current ?? measurePageRects();
       const pt = zoneToClient(z, u, v, r);
       if (!pt || !pt.inView) return;
@@ -484,7 +374,6 @@ export function LivePresence() {
       ws.addEventListener("open", () => {
         if (dead || wsRef.current !== ws) return;
         attempt = 0;
-        setConnected(true);
       });
 
       ws.addEventListener("message", (ev) => {
@@ -501,9 +390,6 @@ export function LivePresence() {
         if (msg.t === "s") {
           const prevCount = onlineCountRef.current;
           onlineCountRef.current = Math.max(1, msg.n);
-          setOnlineCount(Math.max(1, msg.n));
-          setCountries(msg.p);
-          setSelfCountry(msg.cc);
 
           peersRef.current.clear();
           const wallNow = Date.now();
@@ -523,8 +409,6 @@ export function LivePresence() {
         if (msg.t === "p") {
           const prevCount = onlineCountRef.current;
           onlineCountRef.current = Math.max(1, msg.n);
-          setOnlineCount(Math.max(1, msg.n));
-          setCountries(msg.p);
           if (msg.n >= 2 && prevCount <= 1 && lastLocalPtrRef.current.active) {
             sendPointerNow(lastLocalPtrRef.current.x, lastLocalPtrRef.current.y, "m", true);
           }
@@ -550,7 +434,6 @@ export function LivePresence() {
       ws.addEventListener("close", () => {
         if (wsRef.current === ws) wsRef.current = null;
         if (dead) return;
-        setConnected(false);
         peersRef.current.clear();
         domRefs.current.clear();
         syncPeerList();
@@ -587,8 +470,8 @@ export function LivePresence() {
     const onPointerMove = (e: PointerEvent) => {
       if (e.pointerType === "touch") return;
       lastLocalPtrRef.current = { x: e.clientX, y: e.clientY, active: true };
-      // wake proximity hover label check when moving near any settled remote cursor
-      if (peersRef.current.size > 0 && showCursorsRef.current) {
+      // wake the loop when the pointer crosses into or out of a cursor's hover radius
+      if (peersRef.current.size > 0) {
         for (const peer of peersRef.current.values()) {
           const el = domRefs.current.get(peer.id);
           const near = Math.hypot(e.clientX - peer.x, e.clientY - peer.y) <= PROXIMITY_PX;
@@ -685,241 +568,65 @@ export function LivePresence() {
     };
   }, [syncPeerList]);
 
-  const toggleCursors = () => {
-    setShowCursors((prev) => {
-      const next = !prev;
-      showCursorsRef.current = next;
-      try {
-        window.sessionStorage.setItem(STORAGE_KEY, next ? "on" : "off");
-      } catch {
-        /* ignore */
-      }
-      if (next) {
-        wakeSpringRef.current();
-      } else {
-        window.cancelAnimationFrame(rafRef.current);
-        rafRef.current = 0;
-      }
-      return next;
-    });
-  };
+  if ((peerList.length === 0 && ripples.length === 0) || typeof document === "undefined") return null;
 
-  const validCountries = useMemo(() => countries.filter((c) => isValidCountry(c.c)), [countries]);
-  const visibleFlags = validCountries.slice(0, MAX_VISIBLE_FLAGS);
-  const extraFlagCount = Math.max(0, validCountries.length - visibleFlags.length);
-  const cardCountries = countries.slice(0, MAX_CARD_COUNTRIES);
-  const extraCardCountries = Math.max(0, countries.length - cardCountries.length);
-
-  return (
-    <>
-      {/* whisper-minimal bottom-right live presence pill on the dappled hero card */}
-      <div
-        ref={rootRef}
-        data-presence-badge=""
-        data-open={open || undefined}
-        inert={!badgeVisible}
-        onClick={(e) => e.stopPropagation()}
-        onDoubleClick={(e) => e.stopPropagation()}
-        onPointerDown={(e) => e.stopPropagation()}
-        onPointerMove={(e) => e.stopPropagation()}
-        onPointerEnter={(e) => {
-          if (e.pointerType !== "touch") setHovered(true);
-        }}
-        onPointerLeave={() => setHovered(false)}
-        onBlur={(e) => {
-          if (!rootRef.current?.contains(e.relatedTarget as Node | null)) {
-            setFocused(false);
-            setPinned(false);
-          }
-        }}
-        className={`absolute bottom-2 right-2 isolate z-10 transition-opacity duration-700 ease-out sm:bottom-4 sm:right-4 print:hidden ${
-          badgeVisible ? "opacity-100" : "pointer-events-none opacity-0"
-        }`}
-      >
-        {/* expandable frosted presence card growing cleanly upward */}
-        <div
-          id={id}
-          role="region"
-          aria-label="Live visitors by country"
-          inert={!open}
-          className={`absolute bottom-full right-0 mb-2 w-[216px] max-w-[calc(100vw-1.5rem)] origin-bottom-right rounded-xl bg-zinc-950/76 px-3.5 py-2.5 text-white/95 shadow-[0_0_0_1px_rgb(255_255_255/0.14),0_16px_38px_-12px_rgb(0_0_0/0.55)] backdrop-blur-xl transition-[opacity,transform,filter] duration-[220ms] ease-[cubic-bezier(0.22,1,0.36,1)] ${
-            open
-              ? "translate-y-0 scale-100 opacity-100 blur-0"
-              : "pointer-events-none translate-y-1 scale-[0.95] opacity-0 blur-[2px]"
-          }`}
-        >
-          {/* header line */}
-          <div className="flex items-center justify-between gap-2 text-[11px] leading-4">
-            <span className="inline-flex items-center gap-1.5 font-medium tracking-[0.01em] text-white/90">
-              <span
-                aria-hidden
-                className="size-[6px] rounded-full bg-emerald-400/85 shadow-[0_0_6px_rgb(52_211_153/0.65)]"
-              />
-              <span>here right now</span>
-            </span>
-            <span className="tabular-nums text-white/60">{onlineCount} online</span>
-          </div>
-
-          {/* country rows */}
-          <ul role="list" className="mt-2 space-y-1 text-[12px] leading-4">
-            {cardCountries.map((item) => {
-              const flag = toFlag(item.c);
-              const isYou = item.c === selfCountry && isValidCountry(selfCountry);
-              return (
-                <li key={item.c} className="flex items-center justify-between gap-2">
-                  <span className="inline-flex min-w-0 items-center gap-1.5 text-white/90">
-                    {flag ? (
-                      <span aria-hidden className="text-[12.5px] leading-none">
-                        {flag}
-                      </span>
-                    ) : (
-                      <GlobeGlyph size={12} />
-                    )}
-                    <span className="truncate">{fullCountryLabel(item.c)}</span>
-                    {isYou && <span className="shrink-0 text-[10.5px] text-white/45">you</span>}
-                  </span>
-                  <span className="shrink-0 tabular-nums text-white/60">{item.n}</span>
-                </li>
-              );
-            })}
-            {extraCardCountries > 0 && (
-              <li className="text-[11px] text-white/50">+{extraCardCountries} more</li>
-            )}
-          </ul>
-
-          {/* quiet cursor visibility toggle */}
-          <div className="mt-2 flex items-center justify-between border-t border-white/10 pt-2 text-[11px] leading-4">
-            <span className="text-white/60">live cursors</span>
-            <button
-              type="button"
-              role="switch"
-              aria-checked={showCursors}
-              onClick={toggleCursors}
-              className="cursor-pointer rounded-full bg-white/10 px-2 py-0.5 text-[11px] text-white/90 transition-colors duration-150 hover:bg-white/18 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white"
+  return createPortal(
+    <div aria-hidden data-live-cursors="" className="pointer-events-none fixed inset-0 z-40 overflow-hidden print:hidden">
+      {ripples.map((rp) => (
+        <span
+          key={rp.seq}
+          className="presence-ripple pointer-events-none absolute left-0 top-0 rounded-full"
+          style={{
+            transform: `translate3d(${rp.x.toFixed(1)}px, ${rp.y.toFixed(1)}px, 0)`,
+            borderColor: rp.color,
+          }}
+        />
+      ))}
+      {peerList.map((peer) => {
+        const color = accentFor(peer.id);
+        const flag = toFlag(peer.cc);
+        const label = shortCountryLabel(peer.cc);
+        return (
+          <div
+            key={peer.id}
+            data-remote-cursor={peer.cc}
+            ref={(el) => {
+              if (el) {
+                domRefs.current.set(peer.id, el);
+                wakeSpringRef.current();
+              } else {
+                domRefs.current.delete(peer.id);
+              }
+            }}
+            className="group pointer-events-none absolute left-0 top-0 select-none will-change-transform"
+            style={{ opacity: 0, transform: "translate3d(-999px, -999px, 0)" }}
+          >
+            {/* the pointer alone at rest, in this visitor's colour */}
+            <div className="origin-top-left">
+              <svg width="14" height="16" viewBox="0 0 17 19" fill="none" className="block drop-shadow-[0_1px_2px_rgb(0_0_0/0.16)]">
+                <path
+                  d="M1.6 1.4 14.5 10.6l-5.7.9-2.8 5.4-4.4-15.5Z"
+                  fill={color}
+                  fillOpacity="0.88"
+                  stroke="#ffffff"
+                  strokeOpacity="0.92"
+                  strokeWidth="1.45"
+                  strokeLinejoin="round"
+                />
+              </svg>
+            </div>
+            {/* flag and country, only while your own cursor is near it */}
+            <span
+              style={{ backgroundColor: color }}
+              className="ml-[10px] -mt-[3px] inline-flex -translate-x-1 scale-95 items-center gap-1 whitespace-nowrap rounded-full px-1.5 py-[1.5px] text-[10px] font-medium leading-[13px] tracking-[0.01em] text-white/95 opacity-0 shadow-[0_0_0_1px_rgb(255_255_255/0.35),0_4px_12px_-4px_rgb(0_0_0/0.28)] transition-[opacity,transform] duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] group-data-[near=1]:translate-x-0 group-data-[near=1]:scale-100 group-data-[near=1]:opacity-95"
             >
-              {showCursors ? "on" : "off"}
-            </button>
+              <span className="text-[11px] leading-none">{flag || <GlobeGlyph size={10} />}</span>
+              {label}
+            </span>
           </div>
-        </div>
-
-        {/* resting translucent glass pill */}
-        <button
-          ref={btnRef}
-          type="button"
-          aria-expanded={open}
-          aria-controls={id}
-          aria-label={`${onlineCount} ${onlineCount === 1 ? "person" : "people"} online right now`}
-          onClick={(e) => {
-            e.stopPropagation();
-            setFocused(false);
-            if (pinned) {
-              setPinned(false);
-              setHovered(false);
-            } else {
-              setPinned(true);
-            }
-          }}
-          onFocus={(e) => {
-            if (e.currentTarget.matches(":focus-visible")) setFocused(true);
-          }}
-          className="relative inline-flex cursor-pointer items-center gap-1.5 rounded-full bg-zinc-950/24 px-2.5 py-1 text-[12px] leading-4 text-white/95 shadow-[0_0_0_1px_rgb(255_255_255/0.14),0_6px_20px_-6px_rgb(0_0_0/0.28)] backdrop-blur-md transition-[background-color,transform] duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] after:absolute after:-inset-1.5 after:content-[''] hover:bg-zinc-950/38 motion-safe:active:scale-[0.97] focus-visible:shadow-[0_0_0_4px_rgb(255_255_255/0.88)] focus-visible:outline-2 focus-visible:outline-offset-0 focus-visible:outline-zinc-900"
-        >
-          <span
-            aria-hidden
-            className="size-[5.5px] shrink-0 rounded-full bg-emerald-400/90 shadow-[0_0_6px_rgb(52_211_153/0.75)]"
-          />
-          <span className="tabular-nums">{onlineCount}</span>
-          {visibleFlags.length > 0 && (
-            <>
-              <span aria-hidden className="text-white/45">
-                ·
-              </span>
-              <span className="inline-flex items-center gap-1 text-[12px] leading-none">
-                {visibleFlags.map((item) => (
-                  <span key={item.c} aria-hidden>
-                    {toFlag(item.c)}
-                  </span>
-                ))}
-                {extraFlagCount > 0 && <span className="text-[11px] tabular-nums text-white/70">+{extraFlagCount}</span>}
-              </span>
-            </>
-          )}
-        </button>
-      </div>
-
-      {/* demand-driven live multiplayer cursor & click ripple overlay */}
-      {showCursors &&
-        (peerList.length > 0 || ripples.length > 0) &&
-        typeof document !== "undefined" &&
-        createPortal(
-          <div aria-hidden data-live-cursors="" className="pointer-events-none fixed inset-0 z-40 overflow-hidden print:hidden">
-            {ripples.map((rp) => (
-              <span
-                key={rp.seq}
-                className="presence-ripple pointer-events-none absolute left-0 top-0 rounded-full"
-                style={{
-                  transform: `translate3d(${rp.x.toFixed(1)}px, ${rp.y.toFixed(1)}px, 0)`,
-                  borderColor: rp.color,
-                }}
-              />
-            ))}
-            {peerList.map((peer) => {
-              const color = accentFor(peer.id);
-              const flag = toFlag(peer.cc);
-              const label = shortCountryLabel(peer.cc);
-              return (
-                <div
-                  key={peer.id}
-                  data-remote-cursor={peer.cc}
-                  ref={(el) => {
-                    if (el) {
-                      domRefs.current.set(peer.id, el);
-                      wakeSpringRef.current();
-                    } else {
-                      domRefs.current.delete(peer.id);
-                    }
-                  }}
-                  className="group pointer-events-none absolute left-0 top-0 select-none will-change-transform"
-                  style={{ opacity: 0, transform: "translate3d(-999px, -999px, 0)" }}
-                >
-                  {/* delicate color-coded architectural pointer with whisper white halo */}
-                  <div className="origin-top-left">
-                    <svg
-                      width="14"
-                      height="16"
-                      viewBox="0 0 17 19"
-                      fill="none"
-                      className="block drop-shadow-[0_1px_2px_rgb(0_0_0/0.16)]"
-                    >
-                      <path
-                        d="M1.6 1.4 14.5 10.6l-5.7.9-2.8 5.4-4.4-15.5Z"
-                        fill={color}
-                        fillOpacity="0.88"
-                        stroke="#ffffff"
-                        strokeOpacity="0.92"
-                        strokeWidth="1.45"
-                        strokeLinejoin="round"
-                      />
-                    </svg>
-                  </div>
-                  {/* quiet flag only at rest; hovering nearby gently blooms the color-tinted country label */}
-                  <div className="ml-[10px] -mt-[3px] flex items-center gap-1">
-                    <span className="inline-flex items-center justify-center text-[11px] leading-none drop-shadow-[0_1px_2px_rgb(0_0_0/0.18)]">
-                      {flag || <GlobeGlyph size={10.5} />}
-                    </span>
-                    <span
-                      style={{ backgroundColor: color }}
-                      className="inline-block whitespace-nowrap rounded-full px-1.5 py-[1.5px] text-[10px] font-medium leading-[13px] tracking-[0.01em] text-white/95 opacity-0 shadow-[0_0_0_1px_rgb(255_255_255/0.35),0_4px_12px_-4px_rgb(0_0_0/0.28)] transition-[opacity,transform] duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] -translate-x-1 scale-95 group-data-[near=1]:translate-x-0 group-data-[near=1]:scale-100 group-data-[near=1]:opacity-95"
-                    >
-                      {label}
-                    </span>
-                  </div>
-                </div>
-              );
-            })}
-          </div>,
-          document.body,
-        )}
-    </>
+        );
+      })}
+    </div>,
+    document.body,
   );
 }
