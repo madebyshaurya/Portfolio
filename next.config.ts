@@ -9,19 +9,41 @@ import type { NextConfig } from "next";
 const projectRoot = path.resolve();
 
 const nextConfig: NextConfig = {
+  poweredByHeader: false,
   turbopack: { root: projectRoot },
   // the badge sits over the story on a phone; compile errors still show
   devIndicators: false,
   outputFileTracingRoot: projectRoot,
   pageExtensions: ["js", "jsx", "mdx", "ts", "tsx"],
   // the site is one page now: the old project pages, the bookshelf and the
-  // homepage's old trial versions (/v/light, /v/pixel) all go home
+  // homepage's old trial versions (/v/light, /v/pixel) permanently redirect home
   redirects: () => [
-    { source: "/work", destination: "/", permanent: false },
-    { source: "/work/:path*", destination: "/", permanent: false },
-    { source: "/books", destination: "/", permanent: false },
-    { source: "/v", destination: "/", permanent: false },
-    { source: "/v/:path*", destination: "/", permanent: false },
+    { source: "/work", destination: "/", permanent: true },
+    { source: "/work/:path*", destination: "/", permanent: true },
+    { source: "/books", destination: "/", permanent: true },
+    { source: "/v", destination: "/", permanent: true },
+    { source: "/v/:path*", destination: "/", permanent: true },
+  ],
+  headers: () => [
+    {
+      source: "/(.*)",
+      headers: [
+        { key: "X-Content-Type-Options", value: "nosniff" },
+        { key: "Referrer-Policy", value: "strict-origin-when-cross-origin" },
+        { key: "X-Frame-Options", value: "SAMEORIGIN" },
+      ],
+    },
+    {
+      source: "/api/:path*",
+      headers: [{ key: "X-Robots-Tag", value: "noindex, nofollow" }],
+    },
+    {
+      source: "/llms.txt",
+      headers: [
+        { key: "Content-Type", value: "text/plain; charset=utf-8" },
+        { key: "Cache-Control", value: "public, max-age=3600, s-maxage=86400" },
+      ],
+    },
   ],
   images: {
     qualities: [50, 75],

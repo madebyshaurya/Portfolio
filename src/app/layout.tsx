@@ -1,7 +1,7 @@
 import type { Metadata, Viewport } from "next";
 import { Schibsted_Grotesk } from "next/font/google";
-import { site } from "@/components/story/content";
 import { pencilHand } from "@/components/story/fonts";
+import { SITE_DESCRIPTION, SITE_HANDLE, SITE_KEYWORDS, SITE_NAME, SITE_TITLE, SITE_URL } from "@/lib/seo";
 import "./globals.css";
 
 /**
@@ -18,13 +18,46 @@ const text = Schibsted_Grotesk({
 });
 
 export const metadata: Metadata = {
-  metadataBase: new URL("https://www.shauryag.com"),
-  title: site.name,
-  description: site.description,
-  alternates: { canonical: "/" },
-  // title and description carry over from each page
-  openGraph: { type: "website", siteName: site.name, url: "/" },
-  twitter: { card: "summary_large_image", creator: "@madebyshaurya" },
+  metadataBase: new URL(SITE_URL),
+  title: {
+    default: SITE_TITLE,
+    template: `%s · ${SITE_NAME}`,
+  },
+  description: SITE_DESCRIPTION,
+  applicationName: SITE_NAME,
+  authors: [{ name: SITE_NAME, url: SITE_URL }],
+  creator: SITE_NAME,
+  publisher: SITE_NAME,
+  category: "technology",
+  keywords: SITE_KEYWORDS,
+  referrer: "origin-when-cross-origin",
+  formatDetection: { email: false, address: false, telephone: false },
+  robots: {
+    index: true,
+    follow: true,
+    googleBot: {
+      index: true,
+      follow: true,
+      "max-video-preview": -1,
+      "max-image-preview": "large",
+      "max-snippet": -1,
+    },
+  },
+  openGraph: {
+    type: "website",
+    locale: "en_US",
+    siteName: SITE_NAME,
+    title: SITE_TITLE,
+    description: SITE_DESCRIPTION,
+    url: SITE_URL,
+  },
+  twitter: {
+    card: "summary_large_image",
+    site: SITE_HANDLE,
+    creator: SITE_HANDLE,
+    title: SITE_TITLE,
+    description: SITE_DESCRIPTION,
+  },
 };
 
 // the browser's own chrome in the stone the other pages sit on (the homepage sets white); the site

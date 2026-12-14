@@ -7,6 +7,7 @@ import { WritingShell } from "@/components/writing/shell";
 import { ReadingProgress } from "@/components/writing/reading-progress";
 import { reading } from "@/components/writing/fonts";
 import s from "@/components/writing/prose.module.css";
+import { articleJsonLd, serializeJsonLd, SITE_NAME } from "@/lib/seo";
 
 type Props = { params: Promise<{ slug: string }> };
 
@@ -18,11 +19,30 @@ export const dynamicParams = false;
 export async function generateMetadata({ params }: Props): Promise<Metadata> {
   const post = getPost((await params).slug);
   if (!post) return {};
+  const url = `/writing/${post.slug}`;
   return {
-    title: `${post.title} · Shaurya Gupta`,
+    title: post.title,
     description: post.summary,
-    alternates: { types: { "application/rss+xml": "/writing/rss.xml" } },
-    openGraph: { type: "article", siteName: "Shaurya Gupta", title: post.title, description: post.summary, publishedTime: post.date },
+    keywords: post.tags,
+    alternates: {
+      canonical: url,
+      types: { "application/rss+xml": "/writing/rss.xml" },
+    },
+    openGraph: {
+      type: "article",
+      siteName: SITE_NAME,
+      url,
+      title: post.title,
+      description: post.summary,
+      publishedTime: post.date,
+      authors: [SITE_NAME],
+      tags: post.tags,
+    },
+    twitter: {
+      card: "summary_large_image",
+      title: post.title,
+      description: post.summary,
+    },
   };
 }
 
@@ -33,8 +53,11 @@ export default async function PostPage({ params }: Props) {
   const { default: Content } = await import(`@/content/writing/${slug}.mdx`);
   const { newer, older } = neighbours(slug);
 
+  const structuredData = serializeJsonLd(articleJsonLd(post));
+
   return (
     <WritingShell here={{ href: "/writing", label: "writing" }}>
+      <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: structuredData }} />
       <ReadingProgress target="post" />
       <div className={reading.variable}>
         <header className="mx-auto mt-16 max-w-[36.5rem] sm:mt-24">

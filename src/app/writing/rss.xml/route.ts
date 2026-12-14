@@ -1,9 +1,10 @@
 import { posts } from "@/content/writing";
+import { SITE_URL } from "@/lib/seo";
 
 // The feed: titles and summaries, newest first. Built once with the site.
 export const dynamic = "force-static";
 
-const SITE = "https://shauryag.com";
+const SITE = SITE_URL;
 
 const esc = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 

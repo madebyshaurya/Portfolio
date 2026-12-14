@@ -1,34 +1,30 @@
-import type { Viewport } from "next";
+import type { Metadata, Viewport } from "next";
 import { Dappled } from "@/components/dappled/dappled";
 import { Elsewhere, Footer } from "@/components/footer";
 import { GoldenGate } from "@/components/goldengate/golden-gate";
-import { site, socials } from "@/components/story/content";
+import { site } from "@/components/story/content";
 import { PencilLayer } from "@/components/story/pencil-layer";
 import { Story } from "@/components/story/story";
 import { WritingList } from "@/components/writing/writing-list";
 import { posts } from "@/content/writing";
+import { homeJsonLd, serializeJsonLd } from "@/lib/seo";
+
+export const metadata: Metadata = {
+  alternates: { canonical: "/" },
+};
 
 // the browser's own chrome in the page's white
 export const viewport: Viewport = { themeColor: "#ffffff" };
 
-/** the reading column */
-const column = "mx-auto w-full max-w-[540px]";
+/** the reading column (~70ch at 16px, balanced for justified letter prose) */
+const column = "mx-auto w-full max-w-[560px]";
 
 // (the ::after grows each link's tap target to about 40 px tall without moving the line;
 // the pencil layer around them draws the underline on hover)
 const caption =
   "relative rounded-[2px] text-zinc-500 transition-[color,opacity] duration-200 after:absolute after:-inset-x-2 after:-inset-y-3 after:content-[''] hover:text-zinc-900 active:opacity-70 focus-visible:text-zinc-900 focus-visible:outline-[1.5px] focus-visible:outline-offset-[3px] focus-visible:outline-zinc-900";
 
-/** who the page is about, for search engines: the person, his work, and his profiles */
-const person = {
-  "@context": "https://schema.org",
-  "@type": "Person",
-  name: site.name,
-  url: "https://www.shauryag.com",
-  jobTitle: "Founding Engineer",
-  worksFor: { "@type": "Organization", name: "Trident", url: "https://tridentsecurity.io" },
-  sameAs: socials.filter((s) => s.href.startsWith("http")).map((s) => s.href),
-};
+const structuredData = serializeJsonLd(homeJsonLd());
 
 /**
  * The homepage, and the whole site: sunlight through a tree as you arrive
@@ -40,7 +36,7 @@ const person = {
 export default function Home() {
   return (
     <div data-page="home" className="flex min-h-svh flex-1 flex-col bg-white">
-      <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: JSON.stringify(person).replace(/</g, "\\u003c") }} />
+      <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: structuredData }} />
       <div className="px-3 pt-3 sm:px-4 sm:pt-4 print:hidden">
         <div className="relative">
           <div role="img" aria-label="Leaf shadows moving on a wall, lit by the sun, or after dark by a street lamp">
@@ -51,7 +47,7 @@ export default function Home() {
         </div>
       </div>
 
-      <main className="px-6 pb-28 sm:pb-36">
+      <main className="px-6 pb-24 sm:pb-32">
         <header className={`${column} mt-4 flex flex-wrap items-baseline justify-between gap-x-6 gap-y-1 sm:mt-5`}>
           <h1 className="text-[14px] font-medium leading-6 text-zinc-900">{site.name}</h1>
           <PencilLayer className="pl-quiet text-[13px] leading-6">
@@ -59,7 +55,7 @@ export default function Home() {
           </PencilLayer>
         </header>
 
-        <Story className={`${column} mt-12 text-[16px] leading-[1.55] text-zinc-900 sm:mt-16`} />
+        <Story className={`${column} mt-12 text-[1rem] leading-[1.68] text-zinc-900 sm:mt-14`} />
 
         {posts.length > 0 && (
           <div id="writing" className={`${column} mt-24`}>

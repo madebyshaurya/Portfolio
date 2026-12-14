@@ -142,7 +142,7 @@ export function Footer({ scene, children }: { scene?: ReactNode; children?: Reac
 
   return (
     <footer className="px-6 pb-8 pt-10 sm:px-10">
-      <div className="mx-auto flex max-w-[540px] flex-wrap items-baseline justify-between gap-x-6 gap-y-3 text-[13px]">
+      <div className="mx-auto flex max-w-[560px] flex-wrap items-baseline justify-between gap-x-6 gap-y-3 text-[13px]">
         <Elsewhere className={onPaper} />
         <p className="text-zinc-500">
           <span suppressHydrationWarning>

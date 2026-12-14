@@ -30,9 +30,9 @@ export function Story({ className = "" }: { className?: string }) {
         opens in a new tab
       </span>
       <PencilLayer marks={specs}>
-        <div className="space-y-[1.4em]">
+        <div className="space-y-[1.35em] text-left sm:text-justify sm:[text-align-last:left]">
           {storyRuns.map((runs, i) => (
-            <p key={i}>
+            <p key={i} className="sm:[text-wrap:normal]">
               <Runs runs={runs} links={storyLinks} prefix="s" />
             </p>
           ))}
@@ -73,7 +73,7 @@ function Runs({ runs, links, prefix }: { runs: Run[]; links: Link[]; prefix: str
         aria-describedby={away ? NEW_TAB : undefined}
         data-pl={`${prefix}${r.link}`}
         data-pl-cover={r.covered ? "" : undefined}
-        className="pl-link"
+        className="pl-link sm:whitespace-nowrap"
       >
         {r.pieces.map((p, j) => (
           <Bit key={j} piece={p} />

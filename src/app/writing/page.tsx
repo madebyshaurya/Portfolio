@@ -6,9 +6,18 @@ import { PostRows } from "@/components/writing/post-rows";
 import { toRows } from "@/components/writing/writing-list";
 
 export const metadata: Metadata = {
-  title: "Writing · Shaurya Gupta",
+  title: "Writing",
   description: "Build logs from Shaurya Gupta: how the things I make work, with the demos inside them.",
-  alternates: { types: { "application/rss+xml": "/writing/rss.xml" } },
+  alternates: {
+    canonical: "/writing",
+    types: { "application/rss+xml": "/writing/rss.xml" },
+  },
+  openGraph: {
+    type: "website",
+    url: "/writing",
+    title: "Writing · Shaurya Gupta",
+    description: "Build logs from Shaurya Gupta: how the things I make work, with the demos inside them.",
+  },
 };
 
 export default function WritingIndex() {
