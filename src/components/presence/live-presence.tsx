@@ -51,8 +51,9 @@ type RippleItem = {
 
 const SEND_INTERVAL_MS = 33; // ~30 Hz max outbound when peers are present
 const SEND_DEADZONE_PX = 1.5;
-const IDLE_DIM_MS = 5_000;
-const IDLE_HIDE_MS = 12_000;
+const IDLE_DIM_MS = 4_500;
+const IDLE_HIDE_MS = 10_000;
+const PROXIMITY_PX = 36;
 const SPRING_K = 290;
 const SPRING_D = 32; // critically damped (~2 * sqrt(290) = 34)
 const RIPPLE_MS = 460;
@@ -273,7 +274,10 @@ export function LivePresence() {
         }
 
         const age = now - peer.lastMoveAt;
-        const targetOpacity = !peer.inView ? 0 : age >= IDLE_HIDE_MS ? 0 : age >= IDLE_DIM_MS ? 0.42 : 1;
+        const ptr = lastLocalPtrRef.current;
+        const near = ptr.active && Math.hypot(ptr.x - peer.x, ptr.y - peer.y) <= PROXIMITY_PX;
+        const baseOpacity = near ? 0.96 : 0.72;
+        const targetOpacity = !peer.inView ? 0 : age >= IDLE_HIDE_MS ? 0 : age >= IDLE_DIM_MS ? (near ? 0.9 : 0.34) : baseOpacity;
         peer.opacity += (targetOpacity - peer.opacity) * Math.min(1, dt * (targetOpacity > peer.opacity ? 12 : 5.5));
         if (Math.abs(targetOpacity - peer.opacity) < 0.008) peer.opacity = targetOpacity;
 
@@ -295,6 +299,11 @@ export function LivePresence() {
 
         el.style.transform = `translate3d(${peer.x.toFixed(2)}px, ${peer.y.toFixed(2)}px, 0)`;
         el.style.opacity = peer.opacity.toFixed(3);
+        const wasNear = el.dataset.near === "1";
+        if (near !== wasNear) {
+          if (near) el.dataset.near = "1";
+          else delete el.dataset.near;
+        }
         const arrow = el.firstElementChild as HTMLElement | null;
         if (arrow) {
           arrow.style.transform = peer.angle === 0 ? "" : `rotate(${peer.angle.toFixed(2)}deg)`;
@@ -566,6 +575,17 @@ export function LivePresence() {
     const onPointerMove = (e: PointerEvent) => {
       if (e.pointerType === "touch") return;
       lastLocalPtrRef.current = { x: e.clientX, y: e.clientY, active: true };
+      // wake proximity hover label check when moving near any settled remote cursor
+      if (peersRef.current.size > 0 && showCursorsRef.current) {
+        for (const peer of peersRef.current.values()) {
+          const el = domRefs.current.get(peer.id);
+          const near = Math.hypot(e.clientX - peer.x, e.clientY - peer.y) <= PROXIMITY_PX;
+          if (near !== (el?.dataset.near === "1")) {
+            wakeSpringRef.current();
+            break;
+          }
+        }
+      }
       if (onlineCountRef.current <= 1) return;
       const now = performance.now();
       if (now - lastSentAt < SEND_INTERVAL_MS) return;
@@ -779,13 +799,13 @@ export function LivePresence() {
           onFocus={(e) => {
             if (e.currentTarget.matches(":focus-visible")) setFocused(true);
           }}
-          className="relative inline-flex cursor-pointer items-center gap-1.5 rounded-full bg-zinc-950/32 px-2.5 py-1 text-[12px] leading-4 text-white/95 shadow-[0_0_0_1px_rgb(255_255_255/0.14),0_6px_20px_-6px_rgb(0_0_0/0.35)] backdrop-blur-md transition-[background-color,transform] duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] after:absolute after:-inset-1.5 after:content-[''] hover:bg-zinc-950/46 motion-safe:active:scale-[0.97] focus-visible:shadow-[0_0_0_4px_rgb(255_255_255/0.88)] focus-visible:outline-2 focus-visible:outline-offset-0 focus-visible:outline-zinc-900"
+          className="relative inline-flex cursor-pointer items-center gap-1.5 rounded-full bg-zinc-950/24 px-2.5 py-1 text-[12px] leading-4 text-white/95 shadow-[0_0_0_1px_rgb(255_255_255/0.14),0_6px_20px_-6px_rgb(0_0_0/0.28)] backdrop-blur-md transition-[background-color,transform] duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] after:absolute after:-inset-1.5 after:content-[''] hover:bg-zinc-950/38 motion-safe:active:scale-[0.97] focus-visible:shadow-[0_0_0_4px_rgb(255_255_255/0.88)] focus-visible:outline-2 focus-visible:outline-offset-0 focus-visible:outline-zinc-900"
         >
           <span
             aria-hidden
-            className="size-[6px] shrink-0 rounded-full bg-emerald-400/90 shadow-[0_0_6px_rgb(52_211_153/0.75)]"
+            className="size-[5.5px] shrink-0 rounded-full bg-emerald-400/90 shadow-[0_0_6px_rgb(52_211_153/0.75)]"
           />
-          <span className="tabular-nums">{onlineCount} online</span>
+          <span className="tabular-nums">{onlineCount}</span>
           {visibleFlags.length > 0 && (
             <>
               <span aria-hidden className="text-white/45">
@@ -836,35 +856,40 @@ export function LivePresence() {
                       domRefs.current.delete(peer.id);
                     }
                   }}
-                  className="pointer-events-none absolute left-0 top-0 select-none will-change-transform"
+                  className="group pointer-events-none absolute left-0 top-0 select-none will-change-transform"
                   style={{ opacity: 0, transform: "translate3d(-999px, -999px, 0)" }}
                 >
-                  {/* crisp architectural pointer arrow with white halo for universal contrast */}
+                  {/* delicate color-coded architectural pointer with whisper white halo */}
                   <div className="origin-top-left">
                     <svg
-                      width="17"
-                      height="19"
+                      width="14"
+                      height="16"
                       viewBox="0 0 17 19"
                       fill="none"
-                      className="block drop-shadow-[0_1.5px_3px_rgb(0_0_0/0.24)]"
+                      className="block drop-shadow-[0_1px_2px_rgb(0_0_0/0.16)]"
                     >
                       <path
                         d="M1.6 1.4 14.5 10.6l-5.7.9-2.8 5.4-4.4-15.5Z"
                         fill={color}
+                        fillOpacity="0.88"
                         stroke="#ffffff"
+                        strokeOpacity="0.92"
                         strokeWidth="1.45"
                         strokeLinejoin="round"
                       />
                     </svg>
                   </div>
-                  {/* whisper-minimal country tag beside cursor tail */}
-                  <div className="ml-[12px] -mt-[3px] inline-flex items-center gap-1 whitespace-nowrap rounded-full bg-zinc-950/78 px-2 py-[2.5px] text-[11px] leading-[14px] tracking-[0.005em] text-white/95 shadow-[0_0_0_1px_rgb(255_255_255/0.16),0_4px_14px_-4px_rgb(0_0_0/0.38)] backdrop-blur-md">
-                    {flag ? (
-                      <span className="text-[11.5px] leading-none">{flag}</span>
-                    ) : (
-                      <GlobeGlyph size={10.5} />
-                    )}
-                    <span>{label}</span>
+                  {/* quiet flag only at rest; hovering nearby gently blooms the color-tinted country label */}
+                  <div className="ml-[10px] -mt-[3px] flex items-center gap-1">
+                    <span className="inline-flex items-center justify-center text-[11px] leading-none drop-shadow-[0_1px_2px_rgb(0_0_0/0.18)]">
+                      {flag || <GlobeGlyph size={10.5} />}
+                    </span>
+                    <span
+                      style={{ backgroundColor: color }}
+                      className="inline-block whitespace-nowrap rounded-full px-1.5 py-[1.5px] text-[10px] font-medium leading-[13px] tracking-[0.01em] text-white/95 opacity-0 shadow-[0_0_0_1px_rgb(255_255_255/0.35),0_4px_12px_-4px_rgb(0_0_0/0.28)] transition-[opacity,transform] duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] -translate-x-1 scale-95 group-data-[near=1]:translate-x-0 group-data-[near=1]:scale-100 group-data-[near=1]:opacity-95"
+                    >
+                      {label}
+                    </span>
                   </div>
                 </div>
               );
