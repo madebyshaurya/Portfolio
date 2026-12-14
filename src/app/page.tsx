@@ -2,6 +2,7 @@ import type { Metadata, Viewport } from "next";
 import { Dappled } from "@/components/dappled/dappled";
 import { Elsewhere, Footer } from "@/components/footer";
 import { GoldenGate } from "@/components/goldengate/golden-gate";
+import { LivePresence } from "@/components/presence/live-presence";
 import { site } from "@/components/story/content";
 import { PencilLayer } from "@/components/story/pencil-layer";
 import { Story } from "@/components/story/story";
@@ -38,12 +39,13 @@ export default function Home() {
     <div data-page="home" className="flex min-h-svh flex-1 flex-col bg-white">
       <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: structuredData }} />
       <div className="px-3 pt-3 sm:px-4 sm:pt-4 print:hidden">
-        <div className="relative">
+        <div data-hero-frame="" className="relative">
           <div role="img" aria-label="Leaf shadows moving on a wall, lit by the sun, or after dark by a street lamp">
             <Dappled tone="paper" className="aspect-[4/5] w-full rounded-2xl sm:aspect-auto sm:h-[clamp(380px,62svh,700px)] sm:rounded-[20px]" />
           </div>
           {/* hairline edge so a sunlit wall doesn't bleed ambiguously into the white paper */}
           <div aria-hidden className="pointer-events-none absolute inset-0 rounded-2xl shadow-[inset_0_0_0_1px_rgb(24_24_27/0.06)] sm:rounded-[20px]" />
+          <LivePresence />
         </div>
       </div>
 

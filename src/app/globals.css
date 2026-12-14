@@ -151,6 +151,28 @@
 
 /* Respect users who ask for less motion — neutralize CSS anim/transitions.
    JS-driven motion (the pencil, the light, the bridge) is gated in code. */
+@keyframes presence-ripple-out {
+  0% {
+    width: 6px;
+    height: 6px;
+    margin-left: -3px;
+    margin-top: -3px;
+    opacity: 0.72;
+  }
+  100% {
+    width: 30px;
+    height: 30px;
+    margin-left: -15px;
+    margin-top: -15px;
+    opacity: 0;
+  }
+}
+.presence-ripple {
+  border-style: solid;
+  border-width: 1.25px;
+  animation: presence-ripple-out 440ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,
