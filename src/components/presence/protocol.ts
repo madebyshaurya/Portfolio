@@ -35,7 +35,7 @@ export type ServerMessage =
   | { t: "l"; id: string };
 
 /** Cohesive muted editorial accents matching International Orange, bay slate, maple sage, ochre, plum, graphite */
-const ACCENTS = ["#c45739", "#466885", "#4c6e58", "#9a7038", "#74587a", "#52525b"] as const;
+const ACCENTS = ["#e8533a", "#2f7cf6", "#16a05a", "#e3920e", "#8b5cf6", "#e0457b"] as const;
 
 export function accentFor(id: string): string {
   let h = 2166136261;

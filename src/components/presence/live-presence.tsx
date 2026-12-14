@@ -48,8 +48,7 @@ type RippleItem = {
 
 const SEND_INTERVAL_MS = 33; // ~30 Hz max outbound when peers are present
 const SEND_DEADZONE_PX = 1.5;
-const IDLE_DIM_MS = 4_500;
-const IDLE_HIDE_MS = 10_000;
+const IDLE_DIM_MS = 8_000; // still reading: dim a little, never vanish while they're here
 const PROXIMITY_PX = 36;
 const SPRING_K = 290;
 const SPRING_D = 32; // critically damped (~2 * sqrt(290) = 34)
@@ -78,7 +77,7 @@ function GlobeGlyph({ size = 12 }: { size?: number }) {
 
 /**
  * Other visitors' cursors, live, over PartyServer (Cloudflare Durable Objects).
- * Each is just a small colour-coded pointer; bring your own cursor near one
+ * Each is just a colour-coded pointer; bring your own cursor near one
  * and its flag and country open beside it. Nothing else on the page: no count,
  * no list. Cursors are mapped in semantic page coordinates, so they land on
  * the same leaf, word or tower across screen sizes and scroll offsets, and
@@ -118,7 +117,6 @@ export function LivePresence() {
     for (const p of peersRef.current.values()) {
       const age = now - p.lastMoveAt;
       if (age < IDLE_DIM_MS) soonest = Math.min(soonest, IDLE_DIM_MS - age + 20);
-      else if (age < IDLE_HIDE_MS) soonest = Math.min(soonest, IDLE_HIDE_MS - age + 20);
     }
     if (Number.isFinite(soonest)) {
       idleTimerRef.current = window.setTimeout(wake, Math.max(80, soonest));
@@ -166,8 +164,7 @@ export function LivePresence() {
         const age = now - peer.lastMoveAt;
         const ptr = lastLocalPtrRef.current;
         const near = ptr.active && Math.hypot(ptr.x - peer.x, ptr.y - peer.y) <= PROXIMITY_PX;
-        const baseOpacity = near ? 0.96 : 0.72;
-        const targetOpacity = !peer.inView ? 0 : age >= IDLE_HIDE_MS ? 0 : age >= IDLE_DIM_MS ? (near ? 0.9 : 0.34) : baseOpacity;
+        const targetOpacity = !peer.inView ? 0 : near || age < IDLE_DIM_MS ? 1 : 0.6;
         peer.opacity += (targetOpacity - peer.opacity) * Math.min(1, dt * (targetOpacity > peer.opacity ? 12 : 5.5));
         if (Math.abs(targetOpacity - peer.opacity) < 0.008) peer.opacity = targetOpacity;
 
@@ -539,7 +536,6 @@ export function LivePresence() {
     window.addEventListener("pointermove", onPointerMove, { passive: true });
     window.addEventListener("pointerdown", onPointerDown, { passive: true });
     document.addEventListener("pointerleave", onAway, { passive: true });
-    window.addEventListener("blur", onAway);
     window.addEventListener("scroll", refreshRects, { passive: true });
     window.addEventListener("resize", refreshRects, { passive: true });
     document.addEventListener("visibilitychange", onVisChange);
@@ -558,7 +554,6 @@ export function LivePresence() {
       window.removeEventListener("pointermove", onPointerMove);
       window.removeEventListener("pointerdown", onPointerDown);
       document.removeEventListener("pointerleave", onAway);
-      window.removeEventListener("blur", onAway);
       window.removeEventListener("scroll", refreshRects);
       window.removeEventListener("resize", refreshRects);
       document.removeEventListener("visibilitychange", onVisChange);
@@ -603,14 +598,12 @@ export function LivePresence() {
           >
             {/* the pointer alone at rest, in this visitor's colour */}
             <div className="origin-top-left">
-              <svg width="14" height="16" viewBox="0 0 17 19" fill="none" className="block drop-shadow-[0_1px_2px_rgb(0_0_0/0.16)]">
+              <svg width="19" height="21" viewBox="0 0 17 19" fill="none" className="block drop-shadow-[0_1px_3px_rgb(0_0_0/0.35)]">
                 <path
                   d="M1.6 1.4 14.5 10.6l-5.7.9-2.8 5.4-4.4-15.5Z"
                   fill={color}
-                  fillOpacity="0.88"
                   stroke="#ffffff"
-                  strokeOpacity="0.92"
-                  strokeWidth="1.45"
+                  strokeWidth="1.5"
                   strokeLinejoin="round"
                 />
               </svg>

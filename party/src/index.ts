@@ -24,7 +24,7 @@ export interface CountryCount {
 }
 
 const MAX_BROADCAST_CURSORS = 28;
-const STALE_CURSOR_MS = 14_000;
+const STALE_CURSOR_MS = 20 * 60_000; // idle readers still count; tabs that hide or leave send away
 const MIN_MOVE_INTERVAL_MS = 28;
 const MIN_CLICK_INTERVAL_MS = 120;
 const MAX_PAYLOAD_BYTES = 256;
