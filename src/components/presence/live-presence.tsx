@@ -339,6 +339,7 @@ export function LivePresence() {
 
     let dead = false;
     let reconnectTimer = 0;
+    let flushTimer = 0;
     let attempt = 0;
     let lastSentAt = 0;
     let lastSentX = -9999;
@@ -572,6 +573,17 @@ export function LivePresence() {
       }, base + jitter);
     };
 
+    const flushMove = () => {
+      flushTimer = 0;
+      if (dead || onlineCountRef.current <= 1 || !lastLocalPtrRef.current.active) return;
+      const { x, y } = lastLocalPtrRef.current;
+      if (Math.hypot(x - lastSentX, y - lastSentY) < SEND_DEADZONE_PX) return;
+      lastSentAt = performance.now();
+      lastSentX = x;
+      lastSentY = y;
+      sendPointerNow(x, y, "m");
+    };
+
     const onPointerMove = (e: PointerEvent) => {
       if (e.pointerType === "touch") return;
       lastLocalPtrRef.current = { x: e.clientX, y: e.clientY, active: true };
@@ -588,8 +600,14 @@ export function LivePresence() {
       }
       if (onlineCountRef.current <= 1) return;
       const now = performance.now();
-      if (now - lastSentAt < SEND_INTERVAL_MS) return;
+      const elapsed = now - lastSentAt;
+      if (elapsed < SEND_INTERVAL_MS) {
+        if (!flushTimer) flushTimer = window.setTimeout(flushMove, SEND_INTERVAL_MS - elapsed);
+        return;
+      }
       if (Math.hypot(e.clientX - lastSentX, e.clientY - lastSentY) < SEND_DEADZONE_PX) return;
+      window.clearTimeout(flushTimer);
+      flushTimer = 0;
       lastSentAt = now;
       lastSentX = e.clientX;
       lastSentY = e.clientY;
@@ -600,6 +618,8 @@ export function LivePresence() {
       if (e.button !== 0 && e.pointerType !== "touch") return;
       lastLocalPtrRef.current = { x: e.clientX, y: e.clientY, active: true };
       if (onlineCountRef.current <= 1) return;
+      window.clearTimeout(flushTimer);
+      flushTimer = 0;
       lastSentAt = performance.now();
       lastSentX = e.clientX;
       lastSentY = e.clientY;
@@ -607,6 +627,8 @@ export function LivePresence() {
     };
 
     const onAway = () => {
+      window.clearTimeout(flushTimer);
+      flushTimer = 0;
       lastLocalPtrRef.current.active = false;
       sendJson({ t: "a" });
     };
@@ -643,6 +665,7 @@ export function LivePresence() {
     return () => {
       dead = true;
       window.clearTimeout(reconnectTimer);
+      window.clearTimeout(flushTimer);
       window.cancelAnimationFrame(rafRef.current);
       rafRef.current = 0;
       window.clearTimeout(idleTimerRef.current);
