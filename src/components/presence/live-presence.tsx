@@ -7,7 +7,6 @@ import {
   clientToZone,
   measurePageRects,
   resolvePresenceUrl,
-  shortCountryLabel,
   toFlag,
   zoneToClient,
   type ActiveZone,
@@ -212,7 +211,7 @@ export function LivePresence() {
         // keep the country label on screen: flip it left near the right edge, lift it at the bottom edge
         const label = el.lastElementChild as HTMLElement | null;
         if (label && label !== arrow) {
-          const lx = peer.sx > vw - 140 ? `calc(-100% - ${rot === 0 ? 14 : 36}px)` : "0px";
+          const lx = peer.sx > vw - 48 ? `calc(-100% - ${rot === 0 ? 14 : 36}px)` : "0px";
           const ly = rot === 180 ? "-40px" : "0px";
           const key = `${lx} ${ly}`;
           if (label.dataset.at !== key) {
@@ -639,7 +638,6 @@ export function LivePresence() {
       {peerList.map((peer) => {
         const color = accentFor(peer.id);
         const flag = toFlag(peer.cc);
-        const label = shortCountryLabel(peer.cc);
         return (
           <div
             key={peer.id}
@@ -655,7 +653,7 @@ export function LivePresence() {
             className="group pointer-events-none absolute left-0 top-0 select-none will-change-transform"
             style={{ opacity: 0, transform: "translate3d(-999px, -999px, 0)" }}
           >
-            {/* the macOS arrow: black, white rim, soft shadow; its tip sits exactly on the point */}
+            {/* the macOS arrow in this visitor's colour, white rim, soft shadow; its tip sits exactly on the point */}
             <div className="origin-top-left">
               <svg
                 width="18"
@@ -666,7 +664,7 @@ export function LivePresence() {
               >
                 <path
                   d="M0 0V16L4.2 12.1 6.6 17.9 8.9 16.9 6.6 11.4H11.4Z"
-                  fill="#000"
+                  fill={color}
                   stroke="#fff"
                   strokeWidth="2.4"
                   strokeLinejoin="round"
@@ -674,13 +672,12 @@ export function LivePresence() {
                 />
               </svg>
             </div>
-            {/* flag and country, only while your own cursor is near it */}
+            {/* just their flag, floating by the arrow while your own cursor is near it */}
             <span
-              style={{ backgroundColor: color }}
-              className="ml-[10px] -mt-[3px] inline-flex -translate-x-1 scale-95 items-center gap-1 whitespace-nowrap rounded-full px-1.5 py-[1.5px] text-[10px] font-medium leading-[13px] tracking-[0.01em] text-white/95 opacity-0 shadow-[0_0_0_1px_rgb(255_255_255/0.35),0_4px_12px_-4px_rgb(0_0_0/0.28)] transition-[opacity,transform] duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] group-data-[near=1]:translate-x-0 group-data-[near=1]:scale-100 group-data-[near=1]:opacity-95"
+              style={{ color }}
+              className="absolute left-[14px] top-[13px] origin-top-left scale-75 whitespace-nowrap text-[15px] leading-none opacity-0 drop-shadow-[0_1px_2px_rgb(0_0_0/0.3)] transition-[opacity,scale] duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] group-data-[near=1]:scale-100 group-data-[near=1]:opacity-100"
             >
-              <span className="text-[11px] leading-none">{flag || <GlobeGlyph size={10} />}</span>
-              {label}
+              {flag || <GlobeGlyph size={13} />}
             </span>
           </div>
         );
