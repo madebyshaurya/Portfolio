@@ -157,18 +157,8 @@ export function parseCity(buf: ArrayBuffer, variant: CityVariant): CityData {
 
 /** fetch and parse the buildings for a variant */
 export async function loadCity(variant: CityVariant, opts: { signal?: AbortSignal; baseUrl?: string } = {}): Promise<CityData> {
+  // Vercel serves the .bin brotli-compressed (~400 KB raw), so the browser inflates it
   const url = (opts.baseUrl ?? "") + CITY_URL[variant];
-  // the gzipped copy (static hosts serve .bin uncompressed: 400 KB against ~270 KB), inflated here; a host
-  // that already decoded it (Content-Encoding) hands back the raw bytes, so check the gzip magic
-  if (typeof DecompressionStream !== "undefined") {
-    const gz = await fetch(url + ".gz", { signal: opts.signal }).catch(() => null);
-    if (gz?.ok) {
-      let buf = await gz.arrayBuffer();
-      const m = new Uint8Array(buf, 0, Math.min(2, buf.byteLength));
-      if (m[0] === 0x1f && m[1] === 0x8b) buf = await new Response(new Blob([buf]).stream().pipeThrough(new DecompressionStream("gzip"))).arrayBuffer();
-      return parseCity(buf, variant);
-    }
-  }
   const res = await fetch(url, { signal: opts.signal });
   if (!res.ok) throw new Error(`city: HTTP ${res.status}`);
   return parseCity(await res.arrayBuffer(), variant);
