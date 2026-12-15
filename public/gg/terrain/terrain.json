@@ -1,0 +1,186 @@
+{
+ "version": 2,
+ "generated": "scripts/gg-data/terrain/build.mjs",
+ "frame": "geo.ts ENU metres (x east, y north, z up), origin 37.8197 N 122.4786 W",
+ "eye": [
+  -272.6034341939648,
+  869.1116400000958,
+  143.6
+ ],
+ "heights": {
+  "desktop": {
+   "file": "heights-desktop.png",
+   "bytes": 376194,
+   "nTheta": 668,
+   "nR": 2477,
+   "bearingMin": 94,
+   "bearingMax": 194,
+   "dTheta": 0.15,
+   "r0": 1.2,
+   "rSplit": 2500,
+   "k1": 0.0035,
+   "k2": 0.01,
+   "rMax": 46000,
+   "scale": 0.02,
+   "offset": -50,
+   "waterZ": -2
+  },
+  "phone": {
+   "file": "heights-phone.png",
+   "bytes": 134784,
+   "nTheta": 334,
+   "nR": 1239,
+   "bearingMin": 94,
+   "bearingMax": 194,
+   "dTheta": 0.3,
+   "r0": 1.2,
+   "rSplit": 2500,
+   "k1": 0.007,
+   "k2": 0.02,
+   "rMax": 46000,
+   "scale": 0.02,
+   "offset": -50,
+   "waterZ": -2
+  }
+ },
+ "levels": [
+  {
+   "name": "l0",
+   "box": [
+    -460,
+    150,
+    440,
+    920
+   ],
+   "gsd": 0.6,
+   "img": {
+    "desktop": {
+     "file": "img-l0-desktop.webp",
+     "w": 1500,
+     "h": 1283,
+     "bytes": 11040
+    },
+    "phone": {
+     "file": "img-l0-phone.webp",
+     "w": 750,
+     "h": 642,
+     "bytes": 3368
+    }
+   },
+   "mask": {
+    "file": "mask-l0.png",
+    "w": 750,
+    "h": 641,
+    "bytes": 38602,
+    "metresPerUnit": 1.2,
+    "encoding": "sqrt",
+    "maxMetres": 80
+   }
+  },
+  {
+   "name": "l1",
+   "box": [
+    -1010,
+    -2140,
+    2740,
+    920
+   ],
+   "gsd": 1.5,
+   "img": {
+    "desktop": {
+     "file": "img-l1-desktop.webp",
+     "w": 2500,
+     "h": 2040,
+     "bytes": 111700
+    },
+    "phone": {
+     "file": "img-l1-phone.webp",
+     "w": 1250,
+     "h": 1020,
+     "bytes": 36394
+    }
+   },
+   "mask": {
+    "file": "mask-l1.png",
+    "w": 1250,
+    "h": 1020,
+    "bytes": 97626,
+    "metresPerUnit": 3,
+    "encoding": "sqrt",
+    "maxMetres": 200
+   }
+  },
+  {
+   "name": "l2",
+   "box": [
+    -3200,
+    -11140,
+    11740,
+    940
+   ],
+   "gsd": 5,
+   "img": {
+    "desktop": {
+     "file": "img-l2-desktop.webp",
+     "w": 2988,
+     "h": 2416,
+     "bytes": 297618
+    },
+    "phone": {
+     "file": "img-l2-phone.webp",
+     "w": 1494,
+     "h": 1208,
+     "bytes": 103556
+    }
+   },
+   "mask": {
+    "file": "mask-l2.png",
+    "w": 1494,
+    "h": 1208,
+    "bytes": 270425,
+    "metresPerUnit": 10,
+    "encoding": "sqrt",
+    "maxMetres": 400
+   }
+  },
+  {
+   "name": "l3",
+   "box": [
+    -11900,
+    -45160,
+    45900,
+    960
+   ],
+   "gsd": 20,
+   "img": {
+    "desktop": {
+     "file": "img-l3-desktop.webp",
+     "w": 2890,
+     "h": 2306,
+     "bytes": 262118
+    },
+    "phone": {
+     "file": "img-l3-phone.webp",
+     "w": 1445,
+     "h": 1153,
+     "bytes": 87296
+    }
+   },
+   "mask": {
+    "file": "mask-l3.png",
+    "w": 722,
+    "h": 576,
+    "bytes": 115626,
+    "metresPerUnit": 80,
+    "encoding": "sqrt",
+    "maxMetres": 1500
+   }
+  }
+ ],
+ "sources": [
+  "USGS 3DEP 1 m DEM, CA_SanFrancisco_B23 (2024) and CA_NoCAL_Wildfires_B5b_2018, tile x54y419",
+  "USGS 3DEP 1/3 arc-second DEM, n38w123 and n38w122",
+  "USGS NAIP Plus orthoimagery (imagery.nationalmap.gov USGSNAIPPlus)"
+ ],
+ "licence": "US federal data, public domain"
+}

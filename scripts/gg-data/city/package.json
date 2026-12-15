@@ -1,0 +1,13 @@
+{
+  "name": "gg-data-city",
+  "private": true,
+  "type": "module",
+  "description": "Build-only: fetches OSM buildings (Overpass) and a coarse USGS 3DEP DEM, culls and packs them into public/gg/city/*.bin. Needs Node >= 23 (imports geo.ts with type stripping).",
+  "scripts": {
+    "fetch": "node fetch.mjs",
+    "build": "node build.mjs"
+  },
+  "dependencies": {
+    "geotiff": "^2.1.3"
+  }
+}

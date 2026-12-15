@@ -1,9 +1,9 @@
 "use client";
 
-// The Golden Gate from Hawk Hill, as a live photograph of the light there
-// right now: the real sun, moon, planets and stars for this instant, a
-// single-scattering sky, Karl the fog by season and hour, the bridge's lights
-// and traffic, the city's lights as bokeh.
+// The Golden Gate from Battery Spencer, as a live photograph of the light
+// there right now (scene3d/): the real terrain, city and bridge in 3D, the real
+// sun, moon, planets and stars for this instant, SF's live weather, Karl the
+// fog, the bridge's lights and traffic.
 //
 // Preview another instant with URL params (on any page that shows it):
 //   ?at=<ISO datetime>   e.g. ?at=2026-12-12T16:55:00-08:00 (sunset)
@@ -22,8 +22,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { freshSeed } from "@/components/pencil";
 import { fallbackWeather, fetchLiveWeather, readWeatherOverride, type PlaceWeather } from "@/lib/weather";
-import type { Clock } from "./light";
-import type { Renderer } from "./renderer";
+import type { Clock } from "./scene3d/clock";
+import type { Renderer } from "./scene3d/renderer";
 import { SfBadge } from "./sf-badge";
 import { GoldenGateSketch } from "./sketch";
 
@@ -168,7 +168,10 @@ export function GoldenGate({ look = "paint", className = "" }: GoldenGateProps) 
       loading = true;
       requestLiveWeather();
       try {
-        const [{ readClock }, { createRenderer }] = await Promise.all([import("./light"), import("./renderer")]);
+        const [{ readClock }, { createRenderer }] = await Promise.all([
+          import("./scene3d/clock"),
+          import("./scene3d/renderer"),
+        ]);
         if (dead) return;
         const clock = readClock();
         const origin = performance.now();

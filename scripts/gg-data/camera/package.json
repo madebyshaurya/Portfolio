@@ -1,0 +1,7 @@
+{
+  "name": "gg-data-camera",
+  "private": true,
+  "type": "module",
+  "description": "Build-only: projects the bridge and landmarks through geo.ts cameraFor() and writes wireframe SVGs. No dependencies; needs Node >= 23 (TypeScript type stripping).",
+  "scripts": { "project": "node project.mjs" }
+}

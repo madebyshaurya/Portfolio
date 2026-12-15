@@ -48,3 +48,7 @@ next-env.d.ts
 .superpowers/
 guestbook.json
 SETUP_COMPLETE.md
+
+# Golden Gate data pipeline (build-time only)
+/scripts/gg-data/**/node_modules
+/scripts/gg-data/**/cache

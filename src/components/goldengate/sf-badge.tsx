@@ -3,7 +3,7 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { formatSfTime, type PlaceWeather, type WeatherKind } from "@/lib/weather";
 import { sunPosition } from "./astro";
-import type { Clock } from "./light";
+import type { Clock } from "./scene3d/clock";
 
 export type SfBadgeProps = {
   weather: PlaceWeather;
@@ -293,6 +293,19 @@ export function SfBadge({ weather, visible, active, clock, clockOrigin, resetEpo
             ·
           </span>
           <span>vis {formatVis(weather.visibilityMi)}</span>
+        </div>
+
+        {/* where the scene comes from: usgs terrain and imagery, openstreetmap buildings (odbl asks for this) */}
+        <div className="mt-1.5 text-[10px] leading-[14px] text-white/40">
+          terrain usgs ·{" "}
+          <a
+            href="https://www.openstreetmap.org/copyright"
+            target="_blank"
+            rel="noreferrer"
+            className="underline decoration-white/25 underline-offset-2 transition-colors hover:text-white/70"
+          >
+            © openstreetmap
+          </a>
         </div>
       </div>
 

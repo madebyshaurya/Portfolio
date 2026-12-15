@@ -1,0 +1,10 @@
+{
+  "name": "gg-data-sketch",
+  "private": true,
+  "type": "module",
+  "description": "Build-only: bakes the pencil sketch of the 3D scene (the bridge's feature edges and wires from bridge.ts, cut by an angular depth buffer from the Battery Spencer eye; the terrain's silhouettes, shoreline and hachures; the downtown skyline from the OSM buildings) into public/gg/sketch/sketch.json. No dependencies; needs Node >= 23.",
+  "scripts": {
+    "bake": "node --import ./hooks.mjs bake.mjs",
+    "preview": "node --import ./hooks.mjs preview.mjs"
+  }
+}

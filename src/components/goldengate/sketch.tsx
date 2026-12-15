@@ -26,7 +26,14 @@ import {
   type Stroke,
   type StrokeTiming,
 } from "@/components/pencil";
-import { buildGoldenGateSketch } from "./sketch-geometry";
+import { buildGoldenGateSketch, type GoldenGateSketchData } from "./sketch-geometry";
+
+type Build = (w: number, h: number, seed: number) => GoldenGateSketchData;
+
+/** the footer sketches the 3D scene's own lines (scene3d/sketch-lines.ts); the 2D drawing is only the fallback */
+export function sketchUses3dScene(): boolean {
+  return true;
+}
 
 /** fraction of totalDuration at which the live WebGL photograph may begin developing */
 const DEVELOP_GATE = 0.78;
@@ -136,11 +143,32 @@ export function GoldenGateSketch({
 
   const w = measured?.w ?? Math.max(60, Math.round(width));
   const h = measured?.h ?? Math.max(60, Math.round(height));
-  const sketch = useMemo(() => buildGoldenGateSketch(w, h, seed), [w, h, seed]);
+  // the sketch of the 3D scene (scene3d/sketch-lines.ts), projected through the render's own camera so
+  // each stroke lands on the photograph; its lines are fetched on demand, and nothing is drawn until here
+  const [build3d, setBuild3d] = useState<Build | null>(null);
+  const [is3d] = useState(() => typeof window !== "undefined" && sketchUses3dScene());
+  useEffect(() => {
+    if (!is3d) return;
+    let live = true;
+    // if the chunk or the lines fail, the old drawing: blank paper would also hold the photograph back for good
+    void import("./scene3d/sketch-lines")
+      .then((m) => m.loadSketchLines())
+      .catch((): Build => buildGoldenGateSketch)
+      .then((b) => {
+        if (live) setBuild3d(() => b);
+      });
+    return () => {
+      live = false;
+    };
+  }, [is3d]);
+  const sketch = useMemo<GoldenGateSketchData | null>(
+    () => (is3d ? (build3d ? build3d(w, h, seed) : null) : buildGoldenGateSketch(w, h, seed)),
+    [is3d, build3d, w, h, seed],
+  );
 
   useEffect(() => {
     const canvas = canvasRef.current;
-    if (!canvas) return;
+    if (!canvas || !sketch) return;
     const ctx = canvas.getContext("2d");
     if (!ctx) return;
 
