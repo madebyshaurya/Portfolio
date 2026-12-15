@@ -163,8 +163,7 @@ export function LivePresence() {
           peer.vy += ay * dt;
           peer.x += peer.vx * dt;
           peer.y += peer.vy * dt;
-          const targetAngle = Math.max(-5.5, Math.min(5.5, peer.vx * 0.011));
-          peer.angle += (targetAngle - peer.angle) * Math.min(1, dt * 14);
+          peer.angle = 0; // a macOS pointer never tilts
         }
 
         // off-screen visitors rest faintly on the nearest screen edge, pointing toward where they are
@@ -656,15 +655,22 @@ export function LivePresence() {
             className="group pointer-events-none absolute left-0 top-0 select-none will-change-transform"
             style={{ opacity: 0, transform: "translate3d(-999px, -999px, 0)" }}
           >
-            {/* the pointer alone at rest, in this visitor's colour */}
+            {/* the macOS arrow: black, white rim, soft shadow; its tip sits exactly on the point */}
             <div className="origin-top-left">
-              <svg width="19" height="21" viewBox="0 0 17 19" fill="none" className="block drop-shadow-[0_1px_3px_rgb(0_0_0/0.35)]">
+              <svg
+                width="18"
+                height="24.75"
+                viewBox="-2 -2 16 22"
+                fill="none"
+                className="block -translate-x-[2.25px] -translate-y-[2.25px] drop-shadow-[0_1px_1.5px_rgb(0_0_0/0.45)]"
+              >
                 <path
-                  d="M1.6 1.4 14.5 10.6l-5.7.9-2.8 5.4-4.4-15.5Z"
-                  fill={color}
-                  stroke="#ffffff"
-                  strokeWidth="1.5"
+                  d="M0 0V16L4.2 12.1 6.6 17.9 8.9 16.9 6.6 11.4H11.4Z"
+                  fill="#000"
+                  stroke="#fff"
+                  strokeWidth="2.4"
                   strokeLinejoin="round"
+                  paintOrder="stroke"
                 />
               </svg>
             </div>
