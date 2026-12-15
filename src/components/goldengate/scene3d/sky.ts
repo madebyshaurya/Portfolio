@@ -453,6 +453,8 @@ export type SkyDomeUniforms = {
   uMoonDisc: THREE.IUniform<THREE.Vector3>;
   uClouds: THREE.IUniform<THREE.Vector4>;
   uCloudWind: THREE.IUniform<THREE.Vector4>;
+  /** how far the clouds have drifted (m, world xz), integrated a frame at a time (renderer) */
+  uCloudDrift: THREE.IUniform<THREE.Vector2>;
   uCloudLit: THREE.IUniform<THREE.Vector3>;
   uCloudAmb: THREE.IUniform<THREE.Vector3>;
   uMoonGlow: THREE.IUniform<number>;
@@ -476,6 +478,7 @@ uniform vec3 uSunDisc;
 uniform vec3 uMoonDisc;
 uniform vec4 uClouds;     // x cumulus/stratus cover, y cirrus amount, z slab base (m), w storm darkness
 uniform vec4 uCloudWind;  // xy drift (m/s, world xz), z seed
+uniform vec2 uCloudDrift; // how far they have drifted (m): uCloudWind.xy integrated, so a new wind never jumps them
 uniform vec3 uCloudLit;   // sun light on the cloud tops
 uniform vec3 uCloudAmb;   // sky + city light on the clouds
 uniform float uMoonGlow;
@@ -559,7 +562,7 @@ vec4 ggCloudSlab(vec3 dir, float cs) {
   const float SIG = 0.02;
   float phase = 0.55 + 2.6 * hg(cs, 0.6) + 0.4 * hg(cs, -0.25);
   float sunY = max(uSunDir.y, 0.05);
-  vec2 drift = uCloudWind.xy * uTime;
+  vec2 drift = uCloudDrift;
   // the slab's slow wander (+-150 m over ~24 km): one lookup per ray
   vec2 xzM = (uEye + dir * (tIn + 0.5 * len)).xz - drift;
   float b = base + 300.0 * (ggNT(xzM / 24000.0 + 0.3, 0.0).a - 0.5);
@@ -707,7 +710,7 @@ void main() {
     if (uClouds.y > 0.003) {
       float far = smoothstep(90000.0, 20000.0, (uClouds.z - uEye.y) / max(dir.y, 0.01));
       float tc = (8500.0 - uEye.y) / max(dir.y, 0.01);
-      vec2 pc = uEye.xz + dir.xz * tc - uCloudWind.xy * uTime * 3.0;
+      vec2 pc = uEye.xz + dir.xz * tc - uCloudDrift * 3.0;
       vec2 qc = mat2(0.94, 0.34, -0.34, 0.94) * pc / vec2(9000.0, 2600.0);
       float nc = ggNoise(qc + uCloudWind.z * 3.0) * 0.6 + ggNoise(qc * vec2(3.1, 5.3)) * 0.3 + ggNoise(qc * vec2(7.0, 13.0)) * 0.1 * far;
       float ac = smoothstep(0.55, 0.95, nc) * uClouds.y * smoothstep(150000.0, 30000.0, tc) * (1.0 - alpha);
@@ -716,7 +719,9 @@ void main() {
       alpha = max(alpha, ac * 0.55);
     }
   }
-  L += disc * (1.0 - alpha);
+  // (not in the mirror: the water's glitter carries the sun's and moon's reflection, normalised; the disc
+  // there was a second, clamped copy of it that the water's coarse mips turned into blinking squares)
+  L += disc * (1.0 - alpha) * (1.0 - uMirror);
 
   // the marine layer, when it is deep enough to be in front of the sky
   vec4 f = ggFog(uEye + dir * 30000.0, ggIgn(gl_FragCoord.xy));
@@ -733,6 +738,7 @@ export function createSkyDome(shared: SharedUniforms): { mesh: THREE.Mesh; unifo
     uMoonDisc: { value: new THREE.Vector3() },
     uClouds: { value: new THREE.Vector4(0, 0.2, 1800, 0) },
     uCloudWind: { value: new THREE.Vector4(6, 2, 0, 0) },
+    uCloudDrift: { value: new THREE.Vector2() },
     uCloudLit: { value: new THREE.Vector3(1, 1, 1) },
     uCloudAmb: { value: new THREE.Vector3(0.2, 0.2, 0.2) },
     uMoonGlow: { value: 0.002 },

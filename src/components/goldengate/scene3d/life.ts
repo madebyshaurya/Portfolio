@@ -1539,7 +1539,9 @@ export function createLife(shared: SharedUniforms, opts: LifeOptions): Life {
     lights,
     setConditions(c) {
       Object.assign(cond, c);
-      tzOff = c.hour * 3600 - (((c.ms / 1000) % 86400) + 86400) % 86400;
+      // (c.hour has a minute's resolution: rounded to the quarter hour, the offset no longer slips back up to
+      // 60 s at every light update, which made the bay cruise jump back ~50 m every 8 s and leap each minute)
+      tzOff = Math.round((c.hour * 3600 - ((((c.ms / 1000) % 86400) + 86400) % 86400)) / 900) * 900;
       const dark = smooth(0, -10, c.sunAlt);
       solidU.uWin.value.set(0.42e-3 * dark, 0.36e-3 * dark, 0.26e-3 * dark);
       solidU.uLitShare.value = 0.35;

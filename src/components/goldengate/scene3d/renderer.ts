@@ -41,7 +41,7 @@ import { createLightSprites, nightLevels } from "./night";
 import { createPost, type PostParams } from "./post";
 import { createSkyDome, createSkyLuts, createStarField, skyLight, SUN_TOP, type AirParams } from "./sky";
 import { buildTerrainGeometry, createTerrainTextures, loadTerrain, pickTerrainVariant, terrainUniforms } from "./terrain";
-import { createWater, updateWater } from "./water";
+import { advanceWater, createWater, updateWater } from "./water";
 
 export type Look = "paint" | "pixel";
 
@@ -536,6 +536,11 @@ gl_FragColor = vec4(1.0); }`,
   let MW = 16, MH = 16; // main pass
   let running = false, still = false, timer = 0, next = 0, first = true, destroyed = false, stillTimer = 0;
   let frameNo = 0, reflDirty = true, shadowDirty = true, shadowReady = false;
+  // the animation clock of the last frame, and whether the clouds' drift has been seeded (see render)
+  let lastAnimT = -1, cloudSeeded = false, lastNowPerf = -Infinity;
+  // the last frame's view-projection: how far the gaze turned since (the lens's shutter follows it)
+  const prevVP = new THREE.Matrix4(), histP = new THREE.Vector3();
+  let prevVPOK = false;
   const t0 = performance.now();
   const simNow = () => clock.at + (performance.now() - t0) * clock.speed;
   let animT = ((clock.at / 1000) % 3600) + 0.001;
@@ -716,11 +721,18 @@ gl_FragColor = vec4(1.0); }`,
     const wTo = (wx.windDeg + 180) * D2R;
     const ws = Math.max(2, wx.windMph * 0.447 * 1.6);
     dome.uniforms.uCloudWind.value.set(Math.sin(wTo) * ws, -Math.cos(wTo) * ws, dayHash(ms) * 50, 0);
+    if (!cloudSeeded) {
+      // the clouds start where uTime x the wind put them (the sky the page always opened on)
+      dome.uniforms.uCloudDrift.value.set(Math.sin(wTo) * ws * animT, -Math.cos(wTo) * ws * animT);
+      cloudSeeded = true;
+    }
     dome.uniforms.uCloudLit.value.set(sunClear[0] * 0.3, sunClear[1] * 0.3, sunClear[2] * 0.3);
     dome.uniforms.uCloudAmb.value.set(...([0, 1, 2].map((i) => skyUpClear[i] * 1.1 * (1 - 0.5 * ov) + deck * ov * 0.9 + nl.glow[i] * 1.3) as [number, number, number]));
 
     // the water
-    updateWater(water.uniforms, { ms, windMph: wx.windMph, gustMph: wx.gustMph, windDeg: wx.windDeg, rain, storm, sunAlt: sun.alt });
+    // (the sea is laid out for the report's wind at once, not re-laid at each of the ~8 easing steps: its
+    // octaves turn with the wind, and every re-layout shifted the whole pattern)
+    updateWater(water.uniforms, { ms, windMph: tgtWx.windMph, gustMph: tgtWx.gustMph, windDeg: tgtWx.windDeg, rain, storm, sunAlt: sun.alt });
 
     // the sky tables
     luts.update(renderer, shared.uSunDir.value, shared.uMoonDir.value, eyeH, air);
@@ -757,9 +769,10 @@ gl_FragColor = vec4(1.0); }`,
     post0.saturation = 1.16 - 0.14 * ov - 0.08 * smooth(0.5, 1, fog) - 0.14 * smooth(14, 3, sun.alt) * (1 - smooth(-1, -6, sun.alt));
     post0.contrast = 0.1 - 0.05 * ov;
 
-    // shadow map when the sun has moved enough
+    // the shadow map with every light update (~0.03 deg of sun): at 0.15 deg a low sun's long shadows jumped
+    // 10-15 m once every ~40 s; now ~2-3 m every 8 s, under the lens's blur
     const sv = new THREE.Vector3(...sd);
-    if (sv.angleTo(lastSunDir) > 0.15 * D2R || shadowDirty) {
+    if (sv.angleTo(lastSunDir) > 0.02 * D2R || shadowDirty) {
       lastSunDir = sv;
       shadowDirty = true;
     }
@@ -951,13 +964,34 @@ gl_FragColor = vec4(1.0); }`,
   };
 
   // ---- a frame
-  function render() {
+  function render(tickT?: number) {
     if (destroyed) return;
     const tStart = performance.now();
     const ms = simNow();
-    const nowPerf = tStart;
+    // what moves runs on the ticks' even grid (when the timer was due), not when it happened to fire: a
+    // late wake-up no longer makes the cars and the waves stall, then jump. Never backwards (after a tick
+    // over 100 ms late took its own start time, the next one is due earlier than that)
+    const nowPerf = Math.max(lastNowPerf, tickT !== undefined && tStart - tickT < 100 ? tickT : tStart);
+    lastNowPerf = nowPerf;
     if (!still) animT = ((nowPerf - t0) / 1000 + ((clock.at / 1000) % 3600)) % 7200;
     shared.uTime.value = animT;
+    // what the current, the wind and the clouds carry, integrated a frame at a time (a new speed changes how
+    // fast they run, never where they are)
+    // (the clock wraps every 2 h: everything on it restarts, these too. A stall or a return to the tab
+    // moves them a quarter second, not by the whole gap)
+    const dA = lastAnimT < 0 || still ? 0 : animT - lastAnimT;
+    lastAnimT = animT;
+    const wrapped = dA < -3600, stepA = Math.min(Math.max(dA, 0), 0.25);
+    advanceWater(water.uniforms, wrapped ? -1 : stepA);
+    {
+      const cw = dome.uniforms.uCloudWind.value, cd = dome.uniforms.uCloudDrift.value;
+      // (seeded at the first light update)
+      if (wrapped) cd.set(cw.x * animT, cw.y * animT);
+      else if (cloudSeeded) {
+        cd.x += cw.x * stepA;
+        cd.y += cw.y * stepA;
+      }
+    }
 
     // the weather eases over ~1.2 s when the live report arrives
     let wxRefresh = false;
@@ -1102,7 +1136,16 @@ gl_FragColor = vec4(1.0); }`,
       const night = smooth(4, -8, sunAlt);
       const lensK = (MW / 1440) * (77 / Math.max(20, 2 * Math.atan(Math.tan((camera.fov * D2R) / 2) * camera.aspect) / D2R));
       const rInf = 5.5 + 5.5 * night;
-      post0.dof = { depth: hdrDepth, a: rInf * LENS_REST * lensK, rest: LENS_REST, floor: (1.8 + 6.2 * night) * lensK, max: (13 + 4 * night) * lensK, on: focusK, uv: [gazeX * 0.5 + 0.5, gazeY * 0.5 + 0.5], far: camera.far };
+      post0.dof = { depth: hdrDepth, a: rInf * LENS_REST * lensK, rest: LENS_REST, floor: (1.8 + 6.2 * night) * lensK, max: (13 + 4 * night) * lensK, on: focusK, uv: [gazeX * 0.5 + 0.5, gazeY * 0.5 + 0.5], far: camera.far, night };
+      // where the middle of the frame (at the resting focus) was in the last frame
+      if (prevVPOK) {
+        histP.set(0, 0, -LENS_REST).applyMatrix4(camera.matrixWorld).applyMatrix4(prevVP);
+        post0.shift = [histP.x * 0.5, histP.y * 0.5];
+      } else {
+        post0.shift = [0, 0];
+      }
+      prevVP.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
+      prevVPOK = true;
     }
     gpuT?.begin("post");
     if (!ggx.includes("nopost")) post.render(renderer, dbg === "refl" ? refl.texture : hdr.texture, post0);
@@ -1187,8 +1230,8 @@ gl_FragColor = vec4(1.0); }`,
     skipped = 0;
     return false;
   };
-  const renderFenced = () => {
-    render();
+  const renderFenced = (tickT?: number) => {
+    render(tickT);
     if (!fence && !destroyed) fence = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
     gl.flush();
   };
@@ -1202,9 +1245,10 @@ gl_FragColor = vec4(1.0); }`,
       render();
       return;
     }
+    const due = next;
     next = Math.max(next + 1000 / hzNow(now), now);
     timer = window.setTimeout(loop, next - now);
-    if (!gpuBusy()) renderFenced();
+    if (!gpuBusy()) renderFenced(due);
   };
   const halt = () => {
     if (timer) clearTimeout(timer);
@@ -1338,7 +1382,9 @@ gl_FragColor = vec4(1.0); }`,
       lastEventMs = now;
       wake(5000);
       if (process.env.NODE_ENV !== "production") canvas.dataset.ggEvent = `${now.toFixed(0)}`;
-      return life.spawn(Math.max(-1, Math.min(1, nx)), Math.max(-1, Math.min(1, ny)), sunAlt < -2, now);
+      // (born at the last frame's clock, not later: the next frame's clock may be due before this click, and
+      // a gull or a meteor younger than zero is switched off)
+      return life.spawn(Math.max(-1, Math.min(1, nx)), Math.max(-1, Math.min(1, ny)), sunAlt < -2, Number.isFinite(lastNowPerf) ? Math.min(now, lastNowPerf) : now);
     },
     destroy(keepContext = false) {
       if (destroyed) return;

@@ -117,6 +117,8 @@ uniform vec3 uLampPts[4];   // the lamp rows' centre line, south end -> south to
 uniform vec4 uTowerLines[2]; // the towers' lit faces as vertical lines: world x, z, bottom y, top y
 uniform vec4 uLightK;        // gains: roadway lamps, tower floods, column breakup, the city's waterfront
 uniform vec3 uCityPts[4];    // San Francisco's northern waterfront as a line of lights (world)
+uniform vec4 uDrift;     // xy: how far the current has carried the sea (world xz, m, integrated per frame), zw: the strait's axis, flood-ward
+uniform vec4 uWindOff;   // xy: how far the wind patches have run (m), zw: the whitecaps (m); integrated per frame
 varying vec3 vWorld;
 varying vec3 vFlat;
 
@@ -232,26 +234,42 @@ vec3 lineGlitter(vec3 P, vec3 V, vec3 N, vec3 Rf, float s2, vec3 A, vec3 B, vec3
   return Ipm * (integ / r2) * F / (2.0 * GG_PI * s2) / (4.0 * nv * c * c * c * c) * exp(-fogK * sqrt(r2));
 }
 
-// the glint field at this pixel, mean 1: at most one glint per 3x3-px cell (d: its chance), a soft spot
-// (sigma 0.65 px) anywhere in the cell's middle, re-rolled ~7 times a second out of step. The 2x2 cells
-// nearest the pixel are summed, so no spot is ever cut square by its cell's edge. A facet catches the
-// disc's centre or only its rim: the brightness is heavy-tailed (u^3: a few blaze, most are faint).
-// Cost: 4 x (3 hashes + 1 exp), only where the lobe asks for glints.
+// the glint field at this pixel, mean 1. Each 3x3-px cell carries two generations of glints half a life
+// apart: a glint swells and fades over its life (sin^2) while the other generation's envelope is the rest
+// (cos^2), so the two always sum to 1 and the mean holds at every instant, yet no glint switches on or off
+// between two frames (a hard re-roll 7 times a second replaced a third to a half of the cells every frame,
+// and the lens drew each newcomer as a whole bokeh disc: the glitter blinked). A glint's presence fades in
+// as the lobe's chance d rises past its roll (whole below 0.5 d, none above 1.5 d: still ~d per cell), so
+// a wave group sliding over a cell dims its glints instead of switching them. A soft spot (sigma 0.65 px)
+// in the cell's middle; a facet catches the disc's centre or only its rim, so the brightness is
+// heavy-tailed (u^3: a few blaze, most are faint). The 2x2 cells nearest the pixel are summed, so no spot
+// is ever cut square by its cell's edge.
+// Cost: 4 x (1 hash + 1 sin) + 8 x (1 hash; where present 2 hashes + 1 exp), only where the lobe asks.
+const float GLINT_HZ = 1.25; // each glint lives 0.8 s: ~19 frames at 24 a second, ~10 at 12
 float glintField(float d, float salt) {
   vec2 c0 = floor(gl_FragCoord.xy / 3.0 - 0.5);
+  float inv = 1.0 / max(d, 1e-4);
   float sum = 0.0;
   for (int i = 0; i < 4; i++) {
     vec2 c = c0 + vec2(mod(float(i), 2.0), floor(float(i) * 0.5));
-    float slot = floor(uTime * 7.0 + ggHash12(c + 0.31 + salt) * 7.0);
-    vec2 seed = c * 1.13 + vec2(mod(slot, 251.0) * 7.31 + salt, 3.7);
-    if (ggHash12(seed) < d) {
-      vec2 dd = gl_FragCoord.xy - (c * 3.0 + 1.5 + (ggHash22(seed + 5.1) - 0.5) * 1.8);
-      float b = ggHash12(seed + 9.7);
-      sum += b * b * b * exp(-dot(dd, dd) * 1.183);
+    float ph = uTime * GLINT_HZ + ggHash12(c + 0.31 + salt);
+    float e = sin(3.14159265 * fract(ph));
+    e *= e; // generation 0: sin^2 of its life; generation 1, half a life later: 1 - e = cos^2
+    for (int k = 0; k < 2; k++) {
+      float gen = floor(ph + 0.5 * float(k)); // changes only where its own envelope is 0
+      vec2 seed = c * 1.13 + vec2(mod(gen, 251.0) * 7.31 + salt + 61.7 * float(k), 3.7);
+      float pres = clamp(1.5 - ggHash12(seed) * inv, 0.0, 1.0);
+      if (pres > 0.0) {
+        vec2 dd = gl_FragCoord.xy - (c * 3.0 + 1.5 + (ggHash22(seed + 5.1) - 0.5) * 1.8);
+        float b = ggHash12(seed + 9.7);
+        sum += (k == 0 ? e : 1.0 - e) * pres * b * b * b * exp(-dot(dd, dd) * 1.183);
+      }
     }
   }
-  // the mean: d glints per 9 px^2, each 2.655 px^2 of spot at E[b^3] = 0.25
-  return sum * (9.0 / (2.655 * 0.25)) / max(d, 1e-4);
+  // the mean: E[pres] = d - max(0, 1.5 d - 1)^2 / (2 d) per cell (the envelopes sum to 1), each 2.655 px^2
+  // of spot at E[b^3] = 0.25, over 9 px^2
+  float dm = d - 0.5 * inv * pow(max(1.5 * d - 1.0, 0.0), 2.0);
+  return sum * (9.0 / (2.655 * 0.25)) / max(dm, 1e-4);
 }
 
 void main() {
@@ -272,12 +290,15 @@ void main() {
   float shore = ggTerrainShore(enu);
 
   // ---- the tide: bands of rough and slick water drifting along the strait, strongest in the Gate
+  // (the bands live in the strait's fixed frame and ride the drift integrated a frame at a time: uTime x the
+  // current's speed jumped by uTime x every change of that speed, metres at each light update, and the
+  // whole pattern flipped at slack water)
   vec2 td = uTide.xy;
-  vec2 tn = vec2(-td.y, td.x);
-  vec2 tq = vec2(dot(xz, td), dot(xz, tn));
-  float flow = uTime * uTide.z;
+  vec2 ta = uDrift.zw;
+  vec2 tn = vec2(-ta.y, ta.x);
+  vec2 tq = vec2(dot(xz, ta), dot(xz, tn));
   float meander = (ggNoise(vec2(tq.x / 2600.0, tq.y / 1900.0) + uTide.w) - 0.5) * 520.0;
-  float along = tq.x - flow;
+  float along = tq.x - dot(uDrift.xy, ta);
   float acr = tq.y + meander;
   float band = ggNoise(vec2(along / 1500.0, acr / 120.0) + uTide.w * 1.3) * 0.62 + ggNoise(vec2(along / 520.0, acr / 42.0) + 3.7) * 0.38;
   float gate = exp(-(tq.y * tq.y) / (1500.0 * 1500.0)) * exp(-(tq.x * tq.x) / (7000.0 * 7000.0));
@@ -300,7 +321,7 @@ void main() {
   slick *= smoothstep(0.45, 0.75, ggNoise(vec2(alongW / 380.0, acrW / 130.0) + 31.0));
   // wind patches: catspaws and lulls a few hundred metres across, running downwind with the gusts
   vec2 wdn = vec2(-uWind.y, uWind.x);
-  vec2 wpq = xz - uWind.xy * (uTime * uWind.z * 0.7);
+  vec2 wpq = xz - uWindOff.xy;
   float gp = ggNoise(vec2(dot(wpq, uWind.xy) / 700.0, dot(wpq, wdn) / 380.0) + 5.3) * 0.7 + ggNoise(wpq / 170.0 + 9.1) * 0.3;
   float patchA = 0.45 + 0.25 * uWind.w + 0.15 * uStorm;
   rough *= mix(1.0 - patchA, 1.0 + patchA, smoothstep(0.3, 0.7, gp)) * (1.0 - 0.5 * slick);
@@ -308,7 +329,7 @@ void main() {
   // ---- the slopes: rotated, non-commensurate octaves (resolved), the rest filtered into the roughness
   float s2tot = uSea.x * rough;
   float sig = sqrt(s2tot);
-  vec2 pc = xz - td * flow; // the whole sea drifts with the current
+  vec2 pc = xz - uDrift.xy; // the whole sea drifts with the current
   float shown = 0.0;
   vec2 s = vec2(0.0);
   float g = uSea.w;
@@ -320,7 +341,8 @@ void main() {
   s += waveOct(pc + vec2(8.9, 33.3), 0.61, 0.2, 1.0, sig * 0.32 * g, 1.0, fp, shown);
   // wave groups: the chop comes in patches tens of metres across, steeper and calmer, running with the
   // wind (an even texture reads as brushed metal); the mean square is kept
-  float grpA = 0.45 + 1.1 * ggNoise(vec2(dot(pc, uWind.xy) / 70.0 - uTime * 0.6, dot(pc, wdn) / 120.0) + 53.0);
+  // (they run at the group speed of the waves they carry, ~3.5 m/s: at 42 m/s they swept the glitter about)
+  float grpA = 0.45 + 1.1 * ggNoise(vec2(dot(pc, uWind.xy) / 70.0 - uTime * 0.05, dot(pc, wdn) / 120.0) + 53.0);
   s *= grpA;
   shown *= grpA * grpA;
   // the Pacific's swell, long and slow, outside the Gate
@@ -330,6 +352,13 @@ void main() {
   vec3 N = normalize(vec3(-s.x, 1.0, -s.y));
   float s2u = max(s2tot - shown, 0.15 * s2tot) + 1e-4;
   float su = sqrt(s2u);
+  // a pixel sees a small window of the resolved waves, not one facet: the spread of their slope across it
+  // (Toksvig; Kaplanyan & Hoffman 2016) widens the sun's and moon's lobes, so a highlight narrower than a
+  // pixel no longer blinks as crests cross pixel centres. The lobes are normalised: the same light, spread
+  // over the pixel. (1/6 of the squared slope change per pixel: a 2 px box, per axis; never more than the
+  // resolved waves hold)
+  vec2 sdx = dFdx(s), sdy = dFdy(s);
+  float s2g = s2u + min(0.1667 * (dot(sdx, sdx) + dot(sdy, sdy)), shown + shownSwell);
 
   float sh = ggShadow(vWorld, vec3(0.0, 1.0, 0.0));
 
@@ -418,14 +447,15 @@ void main() {
   float lobeS, lobeM;
   // (under a thick deck the sun's leftover beam is already spread over the deck's own radiance, which the
   // sky draws without a bright patch: only a faint sheen remains)
-  vec3 sunG = glitter(uSunDir, uSunE * sunVis, N, V, s2u + 2.2e-5 + 0.03 * (1.0 - clarity), lobeS) * sh * smoothstep(-0.02, 0.03, uSunDir.y) * mix(0.3, 1.0, clarity);
-  vec3 moonG = glitter(uMoonDir, uMoonE * sunVis, N, V, s2u + 2.2e-5, lobeM) * step(0.0, uMoonDir.y);
+  vec3 sunG = glitter(uSunDir, uSunE * sunVis, N, V, s2g + 2.2e-5 + 0.03 * (1.0 - clarity), lobeS) * sh * smoothstep(-0.02, 0.03, uSunDir.y) * mix(0.3, 1.0, clarity);
+  vec3 moonG = glitter(uMoonDir, uMoonE * sunVis, N, V, s2g + 2.2e-5, lobeM) * step(0.0, uMoonDir.y);
   // the glitter gathers on the faces of the wave groups that tilt toward the light (groups of a hundred
   // metres and of tens, running with the wind), with dark gaps between; where a group is smaller than a
   // pixel, its mean (clus averages 1)
   vec2 gq = vec2(dot(pc, uWind.xy), dot(pc, wdn));
-  float g1 = ggNoise(vec2(gq.x / 120.0 - uTime * 0.5, gq.y / 200.0) + 41.0);
-  float g2 = ggNoise(vec2(gq.x / 26.0 - uTime * 1.1, gq.y / 46.0) + 47.0);
+  // (at the group speeds of the 15-36 m waves and of the 3-7 m chop, 3.6 and 1.6 m/s)
+  float g1 = ggNoise(vec2(gq.x / 120.0 - uTime * 0.03, gq.y / 200.0) + 41.0);
+  float g2 = ggNoise(vec2(gq.x / 26.0 - uTime * 0.06, gq.y / 46.0) + 47.0);
   float grp = 0.5 + (g1 - 0.5) * 1.6 * (1.0 - smoothstep(14.0, 45.0, fp)) + (g2 - 0.5) * 1.2 * (1.0 - smoothstep(3.0, 11.0, fp));
   float clus = 0.06 + 1.88 * smoothstep(0.32, 0.68, grp);
   // a glint is a facet catching the disc. The lobe sets how many there are and, toward its edges, how
@@ -451,7 +481,7 @@ void main() {
     // half the resolved ripples tilt the lobe, the rest widen it: the columns hold together as broken
     // strokes instead of a scatter of blobs (a phone's night mode stacks frames)
     vec3 NL = normalize(vec3(-s.x * 0.5, 1.0, -s.y * 0.5));
-    float s2L = s2u + 0.75 * shown * uSea.w * uSea.w + 4e-4;
+    float s2L = s2g + 0.75 * shown * uSea.w * uSea.w + 4e-4;
     // fog between the lights and the water: the bank's density here, over the part of the path inside it
     float fogK = fogHere * clamp(fogTopHere / 85.0, 0.0, 1.0);
     // two rows of shielded heads every 15.24 m, ~7.4 m over the roadway: the intensity that lights the deck
@@ -542,7 +572,7 @@ void main() {
   float W = uSea.y * (1.0 + 0.8 * wot);
   if (W > 1e-4) {
     vec2 wdir = uWind.xy, wn = vec2(-wdir.y, wdir.x);
-    vec2 wq = xz - wdir * uTime * 3.2;
+    vec2 wq = xz - uWindOff.zw;
     vec2 cq = vec2(dot(wq, wdir) / 16.0, dot(wq, wn) / 9.0);
     vec2 ci = mod(floor(cq), 4096.0), cf = fract(cq) - 0.5;
     float hh = ggHash12(ci + 0.37);
@@ -589,6 +619,8 @@ export type WaterUniforms = {
   uTowerLines: THREE.IUniform<THREE.Vector4[]>;
   uLightK: THREE.IUniform<THREE.Vector4>;
   uCityPts: THREE.IUniform<THREE.Vector3[]>;
+  uDrift: THREE.IUniform<THREE.Vector4>;
+  uWindOff: THREE.IUniform<THREE.Vector4>;
 };
 
 /** lamp heads above the roadway (bridge.ts: sidewalk 0.2 + standard 7.6 - 0.4) */
@@ -637,6 +669,9 @@ export function createWater(
     uTowerLines: { value: lines.towers },
     uLightK: { value: new THREE.Vector4(1.3, 0.8, 0.6, 1) },
     uCityPts: { value: lines.city },
+    // (the strait as in updateWater)
+    uDrift: { value: new THREE.Vector4(0, 0, Math.sin((75 * Math.PI) / 180), -Math.cos((75 * Math.PI) / 180)) },
+    uWindOff: { value: new THREE.Vector4() },
   };
   const mat = new THREE.ShaderMaterial({
     vertexShader: VERT,
@@ -662,6 +697,27 @@ export type WaterConditions = {
   /** the sun's altitude, degrees: the sea breeze dies after dark and the water lies smoother */
   sunAlt: number;
 };
+
+/** what the current and the wind carry, integrated a frame at a time: a speed that changes (the tide's at
+ * every light update, the wind's with each report) changes how fast they run from now on, never where they
+ * are (uTime x speed jumped by uTime x the change: metres every 8 s for the current, ~2 km at slack) */
+export function advanceWater(u: WaterUniforms, dt: number): void {
+  const d = u.uDrift.value, o = u.uWindOff.value;
+  if (dt < 0) {
+    // (the animation clock wrapped: start over with it, as the rest of the water does)
+    d.x = d.y = 0;
+    o.set(0, 0, 0, 0);
+    return;
+  }
+  dt = Math.min(dt, 0.25); // (a stall or a pause: a quarter second's worth, not the whole gap)
+  const t = u.uTide.value, w = u.uWind.value;
+  d.x += t.x * t.z * dt;
+  d.y += t.y * t.z * dt;
+  o.x += w.x * w.z * 0.7 * dt;
+  o.y += w.y * w.z * 0.7 * dt;
+  o.z += w.x * 3.2 * dt;
+  o.w += w.y * 3.2 * dt;
+}
 
 /** the sea state of an instant: wind, slopes, whitecaps, the tide through the Gate, the water's colour */
 export function updateWater(u: WaterUniforms, c: WaterConditions): void {

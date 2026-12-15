@@ -84,22 +84,32 @@ vec4 carCell(float lane, float c, out float hc, out float offN) {
   float hgt = truck ? 3.3 : hc < 0.2 ? 1.75 : 1.45;
   return vec4(c * carSpacing(lane) + carBase(lane), len, wid, hgt);
 }
-// how much of the point (n across, s along, z above the road) lies inside a car (soft by e metres)
-float carInside(vec2 ns, float z, float e) {
-  float lane = clamp(floor((ns.x + 9.75) / 3.25), 0.0, 5.0);
-  float sp = carSpacing(lane);
-  float c = floor((ns.y - carBase(lane)) / sp);
+// the share of [x - w/2, x + w/2] that lies in [a, b]: a box over a box, exact
+float ggBoxCov(float x, float a, float b, float w) {
+  return max(min(x + 0.5 * w, b) - max(x - 0.5 * w, a), 0.0) / w;
+}
+// how much of a pixel's footprint on the road (centre ns = (n across, s along), size fw m) lies under a car
+// at height z: the box-filtered area, so a car moving through a footprint metres deep (a grazing view)
+// darkens it in proportion instead of switching it on and off. e: the softness at close range (m)
+float carInside(vec2 ns, float z, float e, vec2 fw) {
+  vec2 w = clamp(fw, vec2(2.0 * e), vec2(6.0, 36.0));
+  float l0 = clamp(floor((ns.x - 0.5 * w.x + 9.75) / 3.25), 0.0, 5.0);
+  float l1 = clamp(floor((ns.x + 0.5 * w.x + 9.75) / 3.25), 0.0, 5.0);
   float occ = 0.0;
-  for (int i = 0; i < 2; i++) {
-    float hc, offN;
-    vec4 d = carCell(lane, c - float(i), hc, offN);
-    if (d.y <= 0.0 || z > d.w) continue;
-    float f = ns.y - d.x;
-    float a = smoothstep(-e, e, f) * smoothstep(d.y + e, d.y - e, f);
-    float w = smoothstep(d.z * 0.5 + e, d.z * 0.5 - e, abs(ns.x - carLaneC(lane) - offN));
-    occ = max(occ, a * w);
+  for (int j = 0; j < 3; j++) {
+    float lane = l0 + float(j);
+    if (lane > l1) break;
+    float sp = carSpacing(lane);
+    float c = floor((ns.y + 0.5 * w.y - carBase(lane)) / sp);
+    for (int i = 0; i < 3; i++) {
+      float hc, offN;
+      vec4 d = carCell(lane, c - float(i), hc, offN);
+      if (d.y <= 0.0 || z > d.w) continue;
+      float nc = carLaneC(lane) + offN;
+      occ += ggBoxCov(ns.y, d.x, d.x + d.y, w.y) * ggBoxCov(ns.x, nc - 0.5 * d.z, nc + 0.5 * d.z, w.x);
+    }
   }
-  return occ;
+  return min(occ, 1.0);
 }
 `;
 
@@ -320,11 +330,15 @@ void main() {
     // the cars' contact shadows: under each car a soft dark footprint (the sky is blocked), and
     // its sun shadow, short and soft, where the ray to the sun passes through the body
     vec2 ns = vUv;
-    carAO = carInside(ns, 0.0, 0.45);
+    // the pixel's footprint on the road: its extent along s, and an across width of the same area
+    vec2 gx = dFdx(vUv), gy = dFdy(vUv);
+    float fs = max(abs(gx.y) + abs(gy.y), 1e-3);
+    vec2 fwr = vec2(abs(gx.x * gy.y - gx.y * gy.x) / fs, fs);
+    carAO = carInside(ns, 0.0, 0.45, fwr);
     if (uSunDir.y > 0.02) {
       vec3 Sd = uSunDir / max(uSunDir.y, 0.12);
       vec2 sl = vec2(dot(Sd.xz, vec2(-uBridgeAxis.w, uBridgeAxis.z)), dot(Sd.xz, uBridgeAxis.zw));
-      carSh = max(carInside(ns + sl * 0.35, 0.35, 0.3), carInside(ns + sl * 0.9, 0.9, 0.35));
+      carSh = max(carInside(ns + sl * 0.35, 0.35, 0.3, fwr), carInside(ns + sl * 0.9, 0.9, 0.35, fwr));
     }
   } else if (slot == 2) {
     float m = ggNoise(vWorld.xz / 4.0 + vWorld.y / 5.0);

@@ -21,11 +21,15 @@
 //      reach the pixel (a 12 px tile max), then a 3 x 3 tent smooths their grain. Off-axis: a cat's eye
 //   3. scatter: the lifted lights, each drawn as its own disc (a point sprite) with the lens's brighter
 //      rim, lemon-shaped toward the edges, its energy spread over the disc and lifted a little (a defocused
-//      lamp reads as a soft coin of light, not a faint smudge)
+//      lamp reads as a soft coin of light, not a faint smudge). Every step is smooth: a light fades into its
+//      disc and its lift as it brightens or blurs, so a glint or a car's lamp never pops between frames
+//   4. a short shutter: the soft layer is mixed with the last frames' (a third of it, moved with the gaze), as
+//      a film camera's 1/24 s exposure would, so a glint that lives one frame is a soft wink, not a flash
 //   The composite takes the soft layer where the CoC is over ~1.5 px (or where a nearer blur covers the
 //   pixel), a small 13-tap disc below that; the soft layer's red and blue a hair apart toward the edges
 // - accommodation: while the pointer rests on the picture the focus eases to what is under it (the
-//   nearest depth there): point at the scrub and the bridge melts, as an eye or a lens would
+//   nearest depth there, itself eased over ~0.1 s, so crossing a cable does not snap the whole frame):
+//   point at the scrub and the bridge melts, as an eye or a lens would
 // - the glow (bloom) is taken from the soft layer, so it wraps the discs rather than a sharp point in them
 // - a gentle vignette, film grain about a CSS pixel in size, a faint matte in the blacks, dithering
 // - rain: no streaks; a faint veil of lit drops (the haze and the rain
@@ -62,15 +66,22 @@ uniform vec3 uLens;         // x: the least blur (main px), y: the most (main px
 uniform vec2 uFocusUv;
 uniform vec2 uMainTexel;
 float ggDist(float z) { return exp2(z * uDof.w) - 1.0; }
-// 1 / the focus distance: the resting focus, eased toward the nearest of five taps around the pointer
-float focusInv() {
+// 1 / the distance under the pointer: the nearest of five taps around it
+float focusTarget() {
   float hz = texture(uDepth, uFocusUv).r;
   hz = min(hz, texture(uDepth, uFocusUv + vec2(6.0, 0.0) * uMainTexel).r);
   hz = min(hz, texture(uDepth, uFocusUv - vec2(6.0, 0.0) * uMainTexel).r);
   hz = min(hz, texture(uDepth, uFocusUv + vec2(0.0, 6.0) * uMainTexel).r);
   hz = min(hz, texture(uDepth, uFocusUv - vec2(0.0, 6.0) * uMainTexel).r);
-  return mix(uDof.y, 1.0 / max(ggDist(hz), 2.0), uDof.z);
+  return 1.0 / max(ggDist(hz), 2.0);
 }
+// 1 / the focus distance: the resting focus, eased toward the pointer's
+#ifdef GG_FOCUS_TEX
+uniform sampler2D uFocus;   // r: the pointer's focusTarget(), eased over frames (a 1 x 1 target)
+float focusInv() { return mix(uDof.y, texelFetch(uFocus, ivec2(0), 0).r, uDof.z); }
+#else
+float focusInv() { return mix(uDof.y, focusTarget(), uDof.z); }
+#endif
 // the signed circle of confusion (radius) in this buffer's px: + behind the focus, - in front of it
 float signedCoc(vec2 uv, float invS) {
   float d = ggDist(texture(uDepth, uv).r);
@@ -78,27 +89,42 @@ float signedCoc(vec2 uv, float invS) {
 }
 `;
 
-// 1. half resolution: the scene with its lights lifted out, and the signed CoC
+// 1. half resolution: the scene with its lights lifted out (and lifted), and the signed CoC; the lights
+// themselves into a second target
 const BOKEH_PRE = /* glsl */ `
 uniform sampler2D uHdr;
 uniform float uEnc;
 uniform vec2 uHl;           // a light: brighter than x (HDR), fully from y
+uniform float uLift;        // how much brighter a light is drawn (a defocused lamp is a coin, not a smudge)
 varying vec2 vUv;
+layout(location = 0) out vec4 oKeep;   // rgb: the scene without its lights, a: signed CoC (px)
+layout(location = 1) out vec4 oLight;  // rgb: the lights (energy per px), a: their CoC (px)
 ${DEC}
 ${LENS}
 vec3 at(vec2 o) { return dec(texture(uHdr, vUv + o * uMainTexel).rgb); }
+float mx3(vec3 v) { return max(v.r, max(v.g, v.b)); }
 void main() {
-  // bilinear at the corner of four main-pass pixels: their mean
-  vec3 c = dec(texture(uHdr, vUv).rgb);
+  // a tent over 4 x 4 main-pass pixels (four bilinear taps): a glint gliding from one pixel to the next fades
+  // across the half-resolution pixels instead of jumping between them; the energy is kept
+  vec3 c = 0.25 * (at(vec2(-0.75, -0.75)) + at(vec2(0.75, -0.75)) + at(vec2(-0.75, 0.75)) + at(vec2(0.75, 0.75)));
   float coc = signedCoc(vUv, focusInv());
   float r = max(abs(coc), uLens.x * uLens.z);
   // the ring around it, 4 main px out
   vec3 ring = (at(vec2(4.0, 0.0)) + at(vec2(-4.0, 0.0)) + at(vec2(0.0, 4.0)) + at(vec2(0.0, -4.0))
     + at(vec2(2.8, 2.8)) + at(vec2(-2.8, 2.8)) + at(vec2(2.8, -2.8)) + at(vec2(-2.8, -2.8))) * 0.125;
-  float l = max(c.r, max(c.g, c.b)), lr = max(ring.r, max(ring.g, ring.b));
-  // a light, not a bright sky or a sunlit face: far brighter than its ring; only where it will be a disc
-  float peak = smoothstep(uHl.x, uHl.y, l) * smoothstep(2.5, 6.0, l / max(lr, 1e-4)) * step(1.25, r);
-  gl_FragColor = vec4(c - max(c - ring, 0.0) * peak, coc);
+  // what is a light is judged on the plain 2 x 2 mean (bilinear at the four pixels' corner), as the
+  // thresholds were tuned; the tent only carries the energy
+  float l = mx3(at(vec2(0.0))), lr = mx3(ring);
+  // a light, not a bright sky or a sunlit face: far brighter than its ring
+  float g = smoothstep(uHl.x, uHl.y, l) * smoothstep(2.5, 6.0, l / max(lr, 1e-4));
+  vec3 e = max(c - ring, 0.0);
+  // its lift follows how much of a light it is, wherever it is drawn; it becomes its own disc as it blurs
+  // past ~1.3 px. Both fade in, so nothing pops when a glint brightens or the focus moves
+  float L = 1.0 + (uLift - 1.0) * g;
+  vec3 lit = e * (g * smoothstep(1.1, 1.6, r) * L);
+  if (mx3(lit) < 2e-3) lit = vec3(0.0);
+  oKeep = vec4(c + e * (L - 1.0) - lit, coc);
+  oLight = vec4(lit, r);
 }
 `;
 
@@ -182,33 +208,31 @@ void main() {
 
 // 3. half resolution: each lifted light as its own disc (one point per pixel; most are culled)
 const BOKEH_SCATTER_VERT = /* glsl */ `
-uniform sampler2D uPre;
-uniform sampler2D uHdr;
+uniform sampler2D uLight;   // rgb: each lifted light (energy per px), a: its CoC (px)
 uniform vec2 uSize;         // this buffer (px)
-uniform vec4 uS;            // x: the least CoC (px), y: lift, z: cat's eye, w: aspect
-uniform float uEnc;
+uniform vec2 uS;            // x: cat's eye, y: aspect
 uniform float uRim;
 varying vec3 vCol;
 varying vec2 vCat;
 varying float vR;
-${DEC}
 void main() {
   float id = float(gl_VertexID);
   vec2 px = vec2(mod(id, uSize.x), floor(id / uSize.x));
-  vec2 uv = (px + 0.5) / uSize;
-  vec4 p = texelFetch(uPre, ivec2(px), 0);
-  vec3 hl = max(dec(texture(uHdr, uv).rgb) - p.rgb, 0.0);
-  float l = max(hl.r, max(hl.g, hl.b));
-  float r = max(abs(p.a), uS.x);
-  if (l < 1e-3 || r < 1.25) {
+  vec4 p = texelFetch(uLight, ivec2(px), 0);
+  if (max(p.r, max(p.g, p.b)) <= 0.0) {
     gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
     gl_PointSize = 0.0;
     return;
   }
+  vec2 uv = (px + 0.5) / uSize;
+  float r = p.a;
   vR = r;
-  // its energy (one pixel's) spread over the disc; the rim's extra light taken back out of the middle
-  vCol = hl * uS.y / (3.14159265 * r * r * (1.0 + 0.425 * uRim));
-  vCat = (uv - 0.5) * vec2(uS.w, 1.0) * (2.0 / max(uS.w, 1.0)) * uS.z;
+  vCat = (uv - 0.5) * vec2(uS.y, 1.0) * (2.0 / max(uS.y, 1.0)) * uS.x;
+  // its energy (one pixel's) spread over the disc: the rim's extra light taken back out of the middle, and
+  // toward the edges the lemon's smaller area (two unit circles |cat| apart) given back
+  float lc = min(length(vCat), 1.9);
+  float lemon = (2.0 * acos(0.5 * lc) - 0.5 * lc * sqrt(4.0 - lc * lc)) / 3.14159265;
+  vCol = p.rgb / (3.14159265 * r * r * (1.0 + 0.425 * uRim) * lemon);
   gl_Position = vec4(uv * 2.0 - 1.0, 0.0, 1.0);
   gl_PointSize = 2.0 * r + 2.0;
 }
@@ -229,6 +253,38 @@ void main() {
   float rim = smoothstep(0.5, 1.0, q);
   vec3 tint = vec3(1.0 + 0.06 * rim, 1.0, 1.0 - 0.05 * rim);
   gl_FragColor = vec4(vCol * tint * m * (1.0 + uRim * rim), 0.0);
+}
+`;
+
+// 4. half resolution: the shutter. This frame's soft layer mixed with the last frames' (moved with the gaze),
+// in a compressed space (x / (1 + x)) so one bright glint cannot smear the dark around it
+const SHUTTER = /* glsl */ `
+uniform sampler2D uCur;
+uniform sampler2D uHist;
+uniform vec2 uShift;        // where this pixel's light was in the last frame (uv)
+uniform float uK;           // this frame's weight (1: no history)
+varying vec2 vUv;
+vec3 cmp(vec3 c) { return c / (1.0 + max(c.r, max(c.g, c.b))); }
+vec3 unc(vec3 c) { return c / max(1.0 - max(c.r, max(c.g, c.b)), 1e-3); }
+void main() {
+  vec4 cur = texture(uCur, vUv);
+  vec2 hu = vUv + uShift;
+  if (uK >= 1.0 || hu.x < 0.0 || hu.y < 0.0 || hu.x > 1.0 || hu.y > 1.0) {
+    gl_FragColor = cur;
+    return;
+  }
+  vec4 h = texture(uHist, hu);
+  gl_FragColor = vec4(unc(mix(cmp(h.rgb), cmp(cur.rgb), uK)), mix(h.a, cur.a, uK));
+}
+`;
+
+// the pointer's focus, eased over frames into a 1 x 1 target
+const FOCUS = /* glsl */ `
+uniform sampler2D uPrev;
+uniform float uK;
+${LENS}
+void main() {
+  gl_FragColor = vec4(mix(texelFetch(uPrev, ivec2(0), 0).r, focusTarget(), uK), 0.0, 0.0, 1.0);
 }
 `;
 
@@ -500,8 +556,11 @@ export type PostParams = {
   time: number;
   frame: number;
   /** the lens (see the top): the main pass's depth texture, A (main px m), the resting focus (m), the least and
-   * the most blur (main px), how far the focus has moved to the pointer (0..1), the pointer (uv), the far plane */
-  dof?: { depth: THREE.Texture; a: number; rest: number; floor: number; max: number; on: number; uv: [number, number]; far: number };
+   * the most blur (main px), how far the focus has moved to the pointer (0..1), the pointer (uv), the far plane,
+   * how much it is night (0..1: the lights' lift) */
+  dof?: { depth: THREE.Texture; a: number; rest: number; floor: number; max: number; on: number; uv: [number, number]; far: number; night?: number };
+  /** how far the view turned since the last frame: where the middle of the frame was then, minus 0.5 (uv) */
+  shift?: [number, number];
 };
 
 export type Post = {
@@ -513,9 +572,13 @@ export type Post = {
 };
 
 const LEVELS = 6;
-// a light: from 1 (HDR; ~0.67 on screen) up, fully from 3; lifted 2.6x once it is a disc
+// a light: from 1 (HDR; ~0.67 on screen) up, fully from 3; lifted 2.6x at night, ~1.4x by day (the glitter
+// on the water stays a soft shimmer)
 const HL: [number, number] = [1, 3];
 const HL_LIFT = 2.6;
+const DAY_LIFT = 0.25;
+// the shutter: this frame's share of the soft layer (2 / 3, ~1.5 frames of exposure)
+const SHUTTER_K = 2 / 3;
 const RIM = 1.1;
 const CAT = 0.32;
 
@@ -526,7 +589,14 @@ export function createPost(opts: { floatOK: boolean; enc: boolean; pixel: boolea
   const levels = Array.from({ length: LEVELS }, mkRT);
   // the soft layer needs float targets (HDR, a signed CoC); without them the composite's small disc does it all
   const bokehOK = opts.floatOK && !opts.pixel;
-  const preRT = mkRT(), gatherRT = mkRT(), bokehRT = mkRT();
+  // the prepass writes two targets: the scene without its lights, and the lights
+  const preRT = new THREE.WebGLRenderTarget(2, 2, { type, count: 2, depthBuffer: false, minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter, generateMipmaps: false });
+  const gatherRT = mkRT(), bokehRT = mkRT();
+  // the shutter's history (ping-pong) and the eased focus (two 1 x 1 targets)
+  const hist = [mkRT(), mkRT()];
+  const mk1 = () => new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, depthBuffer: false, minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter, generateMipmaps: false });
+  const focusRT = bokehOK ? [mk1(), mk1()] : [];
+  let hi = 0, fi = 0, histOK = false, focusOK = false, lastT = -1;
   const tileRT = new THREE.WebGLRenderTarget(2, 2, { type, depthBuffer: false, minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter, generateMipmaps: false });
   let tw = 1, th = 1;
   const mk = (frag: string, uniforms: Record<string, THREE.IUniform>, blending: THREE.Blending = THREE.NoBlending) =>
@@ -540,15 +610,29 @@ export function createPost(opts: { floatOK: boolean; enc: boolean; pixel: boolea
     uDof: { value: new THREE.Vector4(0, 0, 0, 1) },
     uFocusUv: { value: new THREE.Vector2(0.5, 0.5) },
     uMainTexel: { value: new THREE.Vector2() },
+    uFocus: { value: null as THREE.Texture | null },
   };
-  const bPre = mk(BOKEH_PRE, { ...lens, uHdr: { value: null }, uEnc: { value: opts.enc ? 1 : 0 }, uHl: { value: new THREE.Vector2(...HL) }, uLens: { value: new THREE.Vector3() } });
+  // the eased focus is read from its target where there is one (float targets), else straight from the depth
+  const focusDefs: Record<string, string> = bokehOK ? { GG_FOCUS_TEX: "" } : {};
+  const bPre = new THREE.ShaderMaterial({
+    glslVersion: THREE.GLSL3,
+    vertexShader: VERT,
+    fragmentShader: BOKEH_PRE,
+    defines: focusDefs,
+    uniforms: { ...lens, uHdr: { value: null }, uEnc: { value: opts.enc ? 1 : 0 }, uHl: { value: new THREE.Vector2(...HL) }, uLift: { value: HL_LIFT }, uLens: { value: new THREE.Vector3() } },
+    depthTest: false,
+    depthWrite: false,
+    blending: THREE.NoBlending,
+  });
+  const bShutter = mk(SHUTTER, { uCur: { value: bokehRT.texture }, uHist: { value: null }, uShift: { value: new THREE.Vector2() }, uK: { value: 1 } });
+  const bFocus = mk(FOCUS, { ...lens, uPrev: { value: null }, uK: { value: 1 }, uLens: { value: new THREE.Vector3(0, 0, 1) } });
   const bTile = mk(BOKEH_TILE, { uSrc: { value: preRT.texture }, uSize: { value: new THREE.Vector2() } });
   const bGather = mk(BOKEH_GATHER, { uSrc: { value: preRT.texture }, uTile: { value: tileRT.texture }, uTileN: { value: new THREE.Vector2(1, 1) }, uTexel: { value: new THREE.Vector2() }, uG: { value: new THREE.Vector4() }, uAspect: { value: 1 } });
   const bTent = mk(TENT, { uSrc: { value: gatherRT.texture }, uTexel: { value: new THREE.Vector2() } });
   const bScatter = new THREE.ShaderMaterial({
     vertexShader: BOKEH_SCATTER_VERT,
     fragmentShader: BOKEH_SCATTER_FRAG,
-    uniforms: { uPre: { value: preRT.texture }, uHdr: { value: null }, uSize: { value: new THREE.Vector2() }, uS: { value: new THREE.Vector4(1, HL_LIFT, CAT, 1) }, uEnc: { value: opts.enc ? 1 : 0 }, uRim: { value: RIM } },
+    uniforms: { uLight: { value: preRT.textures[1] }, uSize: { value: new THREE.Vector2() }, uS: { value: new THREE.Vector2(CAT, 1) }, uRim: { value: RIM } },
     depthTest: false,
     depthWrite: false,
     transparent: true,
@@ -599,6 +683,7 @@ export function createPost(opts: { floatOK: boolean; enc: boolean; pixel: boolea
     uPal: { value: pal },
     uPalN: { value: Math.min(32, opts.palette.length) },
   });
+  comp.defines = { ...focusDefs };
   const tri = fullscreenTriangle(pre);
   const scene = new THREE.Scene();
   scene.add(tri);
@@ -614,7 +699,7 @@ export function createPost(opts: { floatOK: boolean; enc: boolean; pixel: boolea
   return {
     compile(renderer) {
       const all = new THREE.Scene();
-      for (const m of [pre, down, up, comp, bPre, bTile, bGather, bTent]) all.add(new THREE.Mesh(tri.geometry, m));
+      for (const m of [pre, down, up, comp, bPre, bTile, bGather, bTent, bShutter, bFocus]) all.add(new THREE.Mesh(tri.geometry, m));
       const pts = new THREE.Points(pointsGeo, bScatter);
       pts.frustumCulled = false;
       all.add(pts);
@@ -635,6 +720,8 @@ export function createPost(opts: { floatOK: boolean; enc: boolean; pixel: boolea
         preRT.setSize(hw, hh);
         gatherRT.setSize(hw, hh);
         bokehRT.setSize(hw, hh);
+        for (const t of hist) t.setSize(hw, hh);
+        histOK = false;
         tw = Math.ceil(hw / 12);
         th = Math.ceil(hh / 12);
         tileRT.setSize(tw, th);
@@ -647,17 +734,33 @@ export function createPost(opts: { floatOK: boolean; enc: boolean; pixel: boolea
       const u = comp.uniforms;
       lens.uMainTexel.value.set(1 / sw, 1 / sh);
       let bokehOn = false;
+      let soft: THREE.Texture = bokehRT.texture;
+      // the frames' spacing (s): anything but a normal step (the first frame, a still frame, a return to the
+      // tab) starts the shutter and the eased focus afresh
+      const dt = p.time - lastT;
+      lastT = p.time;
+      const fresh = !(dt > 0 && dt < 0.25);
       if (p.dof && !opts.pixel) {
         lens.uDepth.value = p.dof.depth;
         lens.uDof.value.set(p.dof.a, 1 / p.dof.rest, p.dof.on, Math.log2(p.dof.far + 1));
         lens.uFocusUv.value.set(...p.dof.uv);
         u.uLens.value.set(p.dof.floor, p.dof.max, 1);
+        if (bokehOK) {
+          // the pointer's focus eases (~0.12 s) instead of snapping as it crosses a cable or a tower's edge
+          bFocus.uniforms.uPrev.value = focusRT[fi].texture;
+          bFocus.uniforms.uK.value = fresh || !focusOK ? 1 : 1 - Math.exp(-dt / 0.12);
+          draw(renderer, bFocus, focusRT[fi ^ 1]);
+          fi ^= 1;
+          focusOK = true;
+          lens.uFocus.value = focusRT[fi].texture;
+        }
         // the soft layer, at half resolution
         const k = hw / sw, maxR = p.dof.max * k;
         if (bokehOK && maxR >= 1.5) {
           bokehOn = true;
           bPre.uniforms.uHdr.value = src;
           bPre.uniforms.uLens.value.set(p.dof.floor, p.dof.max, k);
+          bPre.uniforms.uLift.value = 1 + (HL_LIFT - 1) * Math.max(p.dof.night ?? 1, DAY_LIFT);
           draw(renderer, bPre, preRT);
           bTile.uniforms.uSize.value.set(hw, hh);
           draw(renderer, bTile, tileRT);
@@ -671,20 +774,31 @@ export function createPost(opts: { floatOK: boolean; enc: boolean; pixel: boolea
           bTent.uniforms.uTexel.value.set(1 / hw, 1 / hh);
           draw(renderer, bTent, bokehRT);
           const sc = bScatter.uniforms;
-          sc.uHdr.value = src;
           sc.uSize.value.set(hw, hh);
-          sc.uS.value.set(p.dof.floor * k, HL_LIFT, CAT, sw / Math.max(1, sh));
+          sc.uS.value.set(CAT, sw / Math.max(1, sh));
           renderer.autoClear = false;
           renderer.setRenderTarget(bokehRT);
           renderer.render(pointsScene, cam);
+          // the shutter
+          const su = bShutter.uniforms;
+          su.uHist.value = hist[hi].texture;
+          su.uShift.value.set(p.shift?.[0] ?? 0, p.shift?.[1] ?? 0);
+          su.uK.value = fresh || !histOK ? 1 : SHUTTER_K;
+          draw(renderer, bShutter, hist[hi ^ 1]);
+          hi ^= 1;
+          histOK = true;
+          soft = hist[hi].texture;
+        } else {
+          histOK = false;
         }
       } else {
         lens.uDof.value.x = 0;
+        histOK = false;
       }
       // the glow: from the soft layer when there is one (it wraps the discs), else from the scene
       const bloomOn = p.bloom > 0 && opts.floatOK;
       if (bloomOn) {
-        pre.uniforms.uSrc.value = bokehOn ? bokehRT.texture : src;
+        pre.uniforms.uSrc.value = bokehOn ? soft : src;
         pre.uniforms.uEnc.value = bokehOn ? 0 : opts.enc ? 1 : 0;
         pre.uniforms.uTexel.value.set(1 / (bokehOn ? hw : sw), 1 / (bokehOn ? hh : sh));
         pre.uniforms.uThreshold.value = p.threshold;
@@ -703,6 +817,7 @@ export function createPost(opts: { floatOK: boolean; enc: boolean; pixel: boolea
         }
       }
       u.uBokehOn.value = bokehOn ? 1 : 0;
+      u.uBokeh.value = soft;
       u.uHdr.value = src;
       u.uBloom.value = levels[0].texture;
       u.uTexel.value.set(1 / sw, 1 / sh);
@@ -720,8 +835,8 @@ export function createPost(opts: { floatOK: boolean; enc: boolean; pixel: boolea
       draw(renderer, comp, null);
     },
     dispose() {
-      for (const l of [...levels, preRT, gatherRT, bokehRT, tileRT]) l.dispose();
-      for (const m of [pre, down, up, comp, bPre, bTile, bGather, bTent, bScatter]) m.dispose();
+      for (const l of [...levels, preRT, gatherRT, bokehRT, tileRT, ...hist, ...focusRT]) l.dispose();
+      for (const m of [pre, down, up, comp, bPre, bTile, bGather, bTent, bScatter, bShutter, bFocus]) m.dispose();
       tri.geometry.dispose();
       pointsGeo.dispose();
     },
