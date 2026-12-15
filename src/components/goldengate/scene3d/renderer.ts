@@ -66,6 +66,8 @@ const IDLE_FPS = 15;
 const CALM_FPS = 12;
 const CALM_MS = 20_000;
 const D2R = Math.PI / 180;
+// the lens rests focused just past the north tower (m): it is the softest-but-one thing in the frame
+const LENS_REST = 600;
 const nextTask = () => new Promise<void>((r) => setTimeout(r, 0));
 const smooth = (a: number, b: number, x: number) => {
   const t = Math.max(0, Math.min(1, (x - a) / (b - a)));
@@ -551,7 +553,7 @@ gl_FragColor = vec4(1.0); }`,
   let lastSunDir = new THREE.Vector3(0, -1, 0);
   let sunAlt = 0;
   let lastEventMs = -Infinity;
-  const post0: PostParams = { bloom: 0.04, threshold: 1.4, wb: [1, 1, 1] as [number, number, number], saturation: 1.06, contrast: 0.1, sharpen: 0.3, grain: 0.012, vignette: 0.16, rain: 0, time: 0, frame: 0 };
+  const post0: PostParams = { bloom: 0.05, threshold: 1.4, wb: [1, 1, 1] as [number, number, number], saturation: 1.06, contrast: 0.1, sharpen: 0, grain: 0.03, grainPx: 1, vignette: 0.2, rain: 0, time: 0, frame: 0 };
   const perf = { ms: 0, n: 0 };
   // dev-only views: ?ggdbg=refl shows the reflection pass, ?ggdbg=norefl the water without it
   const dbg = process.env.NODE_ENV !== "production" ? new URLSearchParams(location.search).get("ggdbg") : null;
@@ -749,7 +751,8 @@ gl_FragColor = vec4(1.0); }`,
     const wn = lum(wb);
     post0.wb = [wb[0] / wn, wb[1] / wn, wb[2] / wn];
     post0.rain = Math.min(1, rain * 1.2 + storm * 0.5);
-    post0.bloom = 0.03 + 0.05 * nl.lamps;
+    // the light blur: a wider, softer glow around what is bright, more at night
+    post0.bloom = 0.05 + 0.07 * nl.lamps;
     // a phone keeps golden hour warm but not neon: a little less saturation while the sun is low
     post0.saturation = 1.16 - 0.14 * ov - 0.08 * smooth(0.5, 1, fog) - 0.14 * smooth(14, 3, sun.alt) * (1 - smooth(-1, -6, sun.alt));
     post0.contrast = 0.1 - 0.05 * ov;
@@ -1091,8 +1094,16 @@ gl_FragColor = vec4(1.0); }`,
 
     post0.time = animT;
     post0.frame = still ? 0 : Math.floor(frameNo / 2) % 64;
-    // the lens: a phone's (a 1/1.3" sensor, f/1.8) over this frame's pixels, focused on the bridge; with the pointer, on what it rests on
-    if (look !== "pixel") post0.dof = { depth: hdrDepth, a: 4 * (MW / 1440) * (77 / Math.max(20, 2 * Math.atan(Math.tan((camera.fov * D2R) / 2) * camera.aspect) / D2R)), rest: 900, on: focusK, uv: [gazeX * 0.5 + 0.5, gazeY * 0.5 + 0.5], far: camera.far };
+    // the lens: wide open and a touch off the bridge, the old footer's dreamy look. Blur radii in CSS px of a
+    // 1440 px, 77 degree frame: by day the north tower ~1.8, the south tower ~3.6, the far city ~5, the scrub
+    // at the lens's feet up to 13; through dusk it opens up, and at night the whole frame is soft (8 px at
+    // least) and every lamp is a coin of light ~20 px across. With the pointer, the focus eases to what it rests on
+    if (look !== "pixel") {
+      const night = smooth(4, -8, sunAlt);
+      const lensK = (MW / 1440) * (77 / Math.max(20, 2 * Math.atan(Math.tan((camera.fov * D2R) / 2) * camera.aspect) / D2R));
+      const rInf = 5.5 + 5.5 * night;
+      post0.dof = { depth: hdrDepth, a: rInf * LENS_REST * lensK, rest: LENS_REST, floor: (1.8 + 6.2 * night) * lensK, max: (13 + 4 * night) * lensK, on: focusK, uv: [gazeX * 0.5 + 0.5, gazeY * 0.5 + 0.5], far: camera.far };
+    }
     gpuT?.begin("post");
     if (!ggx.includes("nopost")) post.render(renderer, dbg === "refl" ? refl.texture : hdr.texture, post0);
     gpuT?.end();
@@ -1223,19 +1234,19 @@ gl_FragColor = vec4(1.0); }`,
         const px = cssH < 300 ? 3 : 4;
         cs = ms = 1 / px;
       } else if (phone) {
-        // the canvas at the screen's own pixels (up to 3x), so the browser never stretches it; the scene
-        // at up to 2.5x (a phone footer is small: ~1.2 Mpx there)
+        // the canvas at the screen's own pixels (up to 3x), so the grain and the type stay fine; the scene, all of
+        // it seen through a soft lens, at up to 1.6x
         cs = Math.min(dpr, 3);
-        ms = Math.min(cs, 2.5);
+        ms = Math.min(cs, 1.6);
       } else {
-        // the canvas at the screen's own pixels: a 1.5x canvas stretched onto a 2x screen was soft everywhere
+        // the canvas at the screen's own pixels; the scene at up to 1.25x (the lens softens it far more than that)
         cs = Math.min(dpr, 2);
-        ms = cs;
+        ms = Math.min(cs, 1.25);
       }
+      post0.grainPx = cs;
       if (ggx.includes("lowres")) ms *= 0.5;
       if (look !== "pixel") ms *= resScale;
-      // keep the main pass under ~3.2 Mpx on a desktop (a 1512 px Retina footer is 3.7 Mpx at 2x: drawn at
-      // ~1.87x and upscaled bicubic, then sharpened, it holds the wires), 2.4 on a phone; dense screens
+      // keep the main pass under ~3.2 Mpx on a desktop, 2.4 on a phone (very wide screens); dense screens
       // take 2x multisampling instead of 4x (see hdr)
       const cap = Math.min(1, Math.sqrt((phone ? 2.4e6 : 3.2e6) / (cssW * ms * cssH * ms)));
       const w = Math.max(16, Math.round(cssW * cs)), h = Math.max(16, Math.round(cssH * cs));
