@@ -11,7 +11,7 @@ export const story: string[] = [
   "at 13 i won apple's swift student challenge with fizzix, a physics playground for ipad. they invited me to my first wwdc, where i got to meet tim cook and mkbhd.",
   "that summer during buildspace s5, i made ace it to turn notes into flashcards and quizzes. people paid for it, and i was the youngest of 20 grant winners out of 75,000.",
   "at 14 i built spendsmart, an open-source ai receipt tracker, and got my first taste of going viral.",
-  "now i'm a founding engineer at trident, a yc s26 startup building an autonomous security team for the ai era.",
+  "now i'm helping build trident, a yc s26 startup making an autonomous security team for the ai era.",
   "if you're building something cool, i'd love to hear about it.",
 ];
 
@@ -57,5 +57,5 @@ export const socials: Link[] = [
 export const site = {
   name: "Shaurya Gupta",
   /** search results and link previews */
-  description: "i'm shaurya, 15, a founding engineer at trident (yc s26), building an autonomous security team for the ai era.",
+  description: "i'm shaurya, 15, helping build trident (yc s26), an autonomous security team for the ai era.",
 };

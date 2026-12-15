@@ -8,7 +8,10 @@
 //   colour's ratios kept), rolling into the per-channel curve only in the
 //   highlights so the sun, lamps and glints still go to white; plain ACES
 //   per channel turned a clear blue sky milky. Then the phone's saturation
-//   and S-curve, a light unsharp mask (phones sharpen; no blur anywhere)
+//   and S-curve, then contrast-adaptive sharpening (phones sharpen; it lifts fine detail
+//   without halos, and leaves flat sky and water alone)
+// - upscaling: when the scene is drawn smaller than the canvas (big screens), a Catmull-Rom
+//   bicubic, not bilinear, so the wires and truss stay crisp
 // - accommodation: the lens focused like a phone's, on the bridge (hyperfocal: all of it sharp, the scrub
 //   at the lens's feet a pixel soft at most); while the pointer rests on the picture the focus eases to
 //   what is under it (the nearest depth there), a thin-lens circle of confusion A * |1/s - 1/d| px,
@@ -179,8 +182,28 @@ float bayer4(vec2 p) {
 }
 
 float ggDist(float z) { return exp2(z * uDof.w) - 1.0; }
+// Catmull-Rom bicubic in 9 bilinear taps (the scene upscaled to the canvas stays sharp, no bilinear mush)
+vec3 bicubic(vec2 uv) {
+  vec2 size = 1.0 / uTexel;
+  vec2 p = uv * size - 0.5;
+  vec2 tc = floor(p) + 0.5;
+  vec2 f = p - floor(p);
+  vec2 w0 = f * (-0.5 + f * (1.0 - 0.5 * f));
+  vec2 w1 = 1.0 + f * f * (-2.5 + 1.5 * f);
+  vec2 w2 = f * (0.5 + f * (2.0 - 1.5 * f));
+  vec2 w3 = f * f * (-0.5 + 0.5 * f);
+  vec2 w12 = w1 + w2;
+  vec2 o12 = w2 / w12;
+  vec2 t0 = (tc - 1.0) * uTexel, t3 = (tc + 2.0) * uTexel, t12 = (tc + o12) * uTexel;
+  vec3 r = (texture(uHdr, vec2(t0.x, t0.y)).rgb * w0.x + texture(uHdr, vec2(t12.x, t0.y)).rgb * w12.x + texture(uHdr, vec2(t3.x, t0.y)).rgb * w3.x) * w0.y
+         + (texture(uHdr, vec2(t0.x, t12.y)).rgb * w0.x + texture(uHdr, vec2(t12.x, t12.y)).rgb * w12.x + texture(uHdr, vec2(t3.x, t12.y)).rgb * w3.x) * w12.y
+         + (texture(uHdr, vec2(t0.x, t3.y)).rgb * w0.x + texture(uHdr, vec2(t12.x, t3.y)).rgb * w12.x + texture(uHdr, vec2(t3.x, t3.y)).rgb * w3.x) * w3.y;
+  return max(r, vec3(0.0));
+}
 void main() {
-  vec3 hdr = dec(texture(uHdr, vUv).rgb);
+  // how many canvas pixels each scene pixel covers: above ~1.05 the scene is upscaled here
+  float upscale = uTexel.x / max(abs(dFdx(vUv.x)), 1e-7);
+  vec3 hdr = dec(upscale > 1.05 ? bicubic(vUv) : texture(uHdr, vUv).rgb);
   float sharpK = 1.0;
   if (uDof.x > 0.0) {
     float d = ggDist(texture(uDepth, vUv).r);
@@ -210,8 +233,14 @@ void main() {
     vec3 s = look(dec(texture(uHdr, vUv - vec2(0.0, uTexel.y)).rgb));
     vec3 e = look(dec(texture(uHdr, vUv + vec2(uTexel.x, 0.0)).rgb));
     vec3 w = look(dec(texture(uHdr, vUv - vec2(uTexel.x, 0.0)).rgb));
-    vec3 blur = (n + s + e + w) * 0.25;
-    c = clamp(c + clamp(c - blur, -0.08, 0.08) * uSharp * sharpK, 0.0, 1.0);
+    // contrast-adaptive sharpening (AMD CAS): strong on soft fine detail, nothing on flat areas,
+    // and held back where an edge is already at full contrast, so there are no halos
+    vec3 mn = min(c, min(min(n, s), min(e, w)));
+    vec3 mx = max(c, max(max(n, s), max(e, w)));
+    vec3 amp = sqrt(clamp(min(mn, 1.0 - mx) / max(mx, vec3(1e-4)), 0.0, 1.0));
+    float k = clamp(uSharp * 1.7 + 0.12 * smoothstep(1.05, 1.6, upscale), 0.0, 1.0) * sharpK;
+    vec3 wgt = amp * (-1.0 / mix(8.0, 5.0, k));
+    c = clamp((c + (n + s + e + w) * wgt) / (1.0 + 4.0 * wgt), 0.0, 1.0);
   }
   // rain: no streaks (a photograph at a normal shutter speed shows none); the air between the lens and
   // the bridge is full of lit drops, a veil that lifts the shadows and flattens the frame a little
@@ -274,7 +303,7 @@ export type Post = {
   dispose: () => void;
 };
 
-const LEVELS = 5;
+const LEVELS = 6;
 
 export function createPost(opts: { floatOK: boolean; enc: boolean; pixel: boolean; palette: string[] }): Post {
   const type = opts.floatOK ? THREE.HalfFloatType : THREE.UnsignedByteType;
@@ -320,6 +349,8 @@ export function createPost(opts: { floatOK: boolean; enc: boolean; pixel: boolea
   scene.add(tri);
   const cam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
   let sw = 2, sh = 2;
+  // the glow's widest level: a sixth on big, dense canvases, so lamps and glints glow as wide as before
+  let active = 5;
   const draw = (renderer: THREE.WebGLRenderer, mat: THREE.ShaderMaterial, target: THREE.WebGLRenderTarget | null) => {
     tri.material = mat;
     renderer.setRenderTarget(target);
@@ -341,6 +372,7 @@ export function createPost(opts: { floatOK: boolean; enc: boolean; pixel: boolea
         lh = Math.max(2, Math.round(lh / 2));
       }
       comp.uniforms.uAspect.value = w / Math.max(1, h);
+      active = w > 2000 ? 6 : 5;
     },
     render(renderer, src, p) {
       const bloomOn = p.bloom > 0 && opts.floatOK;
@@ -349,13 +381,13 @@ export function createPost(opts: { floatOK: boolean; enc: boolean; pixel: boolea
         pre.uniforms.uTexel.value.set(1 / sw, 1 / sh);
         pre.uniforms.uThreshold.value = p.threshold;
         draw(renderer, pre, levels[0]);
-        for (let i = 1; i < LEVELS; i++) {
+        for (let i = 1; i < active; i++) {
           down.uniforms.uSrc.value = levels[i - 1].texture;
           down.uniforms.uTexel.value.set(1 / levels[i - 1].width, 1 / levels[i - 1].height);
           draw(renderer, down, levels[i]);
         }
         renderer.autoClear = false;
-        for (let i = LEVELS - 1; i > 0; i--) {
+        for (let i = active - 1; i > 0; i--) {
           up.uniforms.uSrc.value = levels[i].texture;
           up.uniforms.uTexel.value.set(1 / levels[i].width, 1 / levels[i].height);
           up.uniforms.uWeight.value = 0.85;

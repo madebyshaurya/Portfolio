@@ -19,7 +19,7 @@ function nextDistinctSeed(prev: number): number {
  * signature dissolves the graphite softly and re-signs live with a fresh hand
  * seed (or swaps immediately under prefers-reduced-motion).
  */
-export function Signature({ name, size = 38 }: { name: string; size?: number }) {
+export function Signature({ name, size = 40 }: { name: string; size?: number }) {
   const box = useRef<HTMLParagraphElement>(null);
   const fadeTimer = useRef(0);
   const [phase, setPhase] = useState<"text" | "waiting" | "writing">("text");

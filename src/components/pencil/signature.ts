@@ -1,5 +1,6 @@
-// Genuine connected handwritten signature strokes for "shaurya": three natural
-// cursive gestures (`s`, `h-a-u-r`, `y-a` with a light lift-off tail), built
+// Genuine connected handwritten signature strokes for "shaurya": his mostly
+// cursive, half-printed hand in two gestures (`s-h-a-u-r` joined through a looped
+// `h`, then `y-a` with a light lift-off tail after one pen lift), built
 // from explicit cubic Beziers so cusps and loops stay crisp, with downstroke
 // pressure weight, curvature-coupled speed, multiply darkening at self-crossings,
 // and fresh subtle per-visit variation across every letter. Pure functions, no DOM.
@@ -91,7 +92,7 @@ export function signatureStrokes(opts: SignatureOptions = {}): SignatureResult {
   const sw = opts.width ?? Math.max(1.75, size * 0.058 + j(0.11));
 
   // per-visit hand posture: gentle rightward italic lean + slight rising baseline
-  const slant = Math.tan(((9.5 + j(3.6)) * Math.PI) / 180);
+  const slant = Math.tan(((13.5 + j(3.2)) * Math.PI) / 180);
   const riseRad = ((-2.6 + j(1.4)) * Math.PI) / 180;
   const cosR = Math.cos(riseRad);
   const sinR = Math.sin(riseRad);
@@ -148,7 +149,7 @@ export function signatureStrokes(opts: SignatureOptions = {}): SignatureResult {
 
   // horizontal anchors for each letter (with gentle per-signing kerning)
   const xS = 0.05;
-  const xH = xS + sW + 0.24 + j(0.055);
+  const xH = xS + sW + 0.44 + j(0.055);
   const xA1 = xH + hW + 0.34 + j(0.05);
   const xU = xA1 + a1W + 0.41 + j(0.05);
   const xR = xU + uW + 0.41 + j(0.05);
@@ -156,42 +157,60 @@ export function signatureStrokes(opts: SignatureOptions = {}): SignatureResult {
   const xA2 = xY + yCupW + 0.38 + j(0.05);
 
   // -------------------------------------------------------------------------
-  // Gesture 1: `s` (expressive open lowercase cursive `s`)
-  const sSegs: CubicSeg[] = [
-    {
-      a: pt(xS + sW * 0.96, sTop + 0.08, 0.66),
-      c1: pt(xS + sW * 0.72, sTop - 0.14),
-      c2: pt(xS + sW * 0.22, sTop - 0.06),
-      b: pt(xS + sW * 0.2, sTop + 0.26, 0.84),
-    },
-    {
-      a: pt(xS + sW * 0.2, sTop + 0.26, 0.84),
-      c1: pt(xS + sW * 0.16, sMid - 0.04),
-      c2: pt(xS + sW * 0.98, sMid + 0.04),
-      b: pt(xS + sW * 0.94, -0.18 + j(0.03), 0.96),
-    },
-    {
-      a: pt(xS + sW * 0.94, -0.18 + j(0.03), 0.96),
-      c1: pt(xS + sW * 0.9, 0.06),
-      c2: pt(xS + sW * 0.3, 0.09),
-      b: pt(xS + 0.02, -0.07 + j(0.03), 0.62),
-    },
-  ];
-
-  // -------------------------------------------------------------------------
-  // Gesture 2: `h - a - u - r` (one fluid connected cursive gesture)
+  // Gesture 1: `s - h - a - u - r`, one joined cursive run: a cursive `s` rising
+  // from an entry stroke, swinging into the looped ascender of `h`, then the
+  // rounder, half-printed `a`, `u` and `r` of his everyday hand
   const hBaseY = 0.02 + j(0.02);
   const hEnd = xH + hW;
   const a1End = xA1 + a1W;
   const uEnd = xU + uW;
+  const sPeakX = xS + sW * (0.5 + j(0.06));
+  const hLoopW = 0.36 + j(0.06);
 
   const haurSegs: CubicSeg[] = [
-    // `h`: tall confident ascender downstroke to baseline
+    // `s`: light entry stroke rising from the baseline to the pointed top
     {
-      a: pt(xH + 0.05 + hTopLean, hTop, 0.74),
-      c1: pt(xH + 0.03 + hTopLean * 0.5, hTop * 0.66),
-      c2: pt(xH + 0.01, -0.42),
+      a: pt(xS - 0.16, 0.03 + j(0.02), 0.42),
+      c1: pt(xS + 0.02, -0.26),
+      c2: pt(sPeakX - sW * 0.22, sTop + 0.3),
+      b: pt(sPeakX, sTop, 0.7),
+    },
+    // `s`: the belly swings out to the right and down
+    {
+      a: pt(sPeakX, sTop, 0.78),
+      c1: pt(sPeakX + sW * 0.12, sTop + 0.26),
+      c2: pt(xS + sW * 1.04, sMid - 0.02),
+      b: pt(xS + sW * 0.96, -0.26 + j(0.03), 0.94),
+    },
+    // `s`: closes back along the baseline to the left
+    {
+      a: pt(xS + sW * 0.96, -0.26 + j(0.03), 0.94),
+      c1: pt(xS + sW * 0.9, 0.05),
+      c2: pt(xS + sW * 0.34, 0.07),
+      b: pt(xS + sW * 0.12, -0.1 + j(0.03), 0.7),
+    },
+    // ligature `s` -> `h`: runs out under the `s` and climbs into the ascender loop
+    {
+      a: pt(xS + sW * 0.12, -0.1 + j(0.03), 0.62),
+      c1: pt(xS + sW * 0.5, 0.08),
+      c2: pt(xH + hLoopW * 0.5, -0.55),
+      b: pt(xH + hLoopW, hTop + 0.62, 0.52),
+      cut: true,
+    },
+    // `h`: the loop turns over the top
+    {
+      a: pt(xH + hLoopW, hTop + 0.62, 0.52),
+      c1: pt(xH + hLoopW * 1.18, hTop + 0.28),
+      c2: pt(xH + hLoopW * 0.86, hTop - 0.04),
+      b: pt(xH + hLoopW * 0.42 + hTopLean, hTop, 0.66),
+    },
+    // `h`: and comes down hard as the stem, crossing the upstroke
+    {
+      a: pt(xH + hLoopW * 0.42 + hTopLean, hTop, 0.74),
+      c1: pt(xH + 0.02 + hTopLean * 0.5, hTop + 0.06),
+      c2: pt(xH + 0.01, -0.46),
       b: pt(xH, hBaseY, 0.96),
+      cut: true,
     },
     // `h`: light retrace upward along stem into rounded shoulder arch
     {
@@ -401,8 +420,7 @@ export function signatureStrokes(opts: SignatureOptions = {}): SignatureResult {
     });
   };
 
-  const g1 = buildGesture(sSegs, 2.2, 4.5, 1.06);
-  const g2 = buildGesture(haurSegs, 1.8, 5.2, 1.08);
+  const g1 = buildGesture(haurSegs, 3.2, 5.2, 1.07);
   const g3 = buildGesture(yaSegs, 2.0, 12.0, 1.06);
 
   // schedule each gesture at natural writing speed (~310-370 px/s) with realistic brief pen-lift breaths
@@ -421,8 +439,7 @@ export function signatureStrokes(opts: SignatureOptions = {}): SignatureResult {
     cursor += totalDur + pauseAfter;
   };
 
-  pushGesture(g1, 210, 48 + Math.round(r() * 24));
-  pushGesture(g2, 315, 58 + Math.round(r() * 28));
+  pushGesture(g1, 300, 64 + Math.round(r() * 30));
   pushGesture(g3, 305, 0);
 
   const box = bboxOfStrokes(strokes, 8);

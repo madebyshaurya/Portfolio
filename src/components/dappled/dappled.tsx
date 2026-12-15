@@ -68,7 +68,6 @@ export function Dappled({ tone = "paper", className = "", children }: DappledPro
   const [sketchData, setSketchData] = useState<DappledSketchData | null>(null);
   const [sketchActive, setSketchActive] = useState(false);
   const [sketchInstant, setSketchInstant] = useState(false);
-  const [sketchRun, setSketchRun] = useState(0);
   const visitSeedRef = useRef(0);
 
   const gatesRef = useRef({
@@ -172,7 +171,6 @@ export function Dappled({ tone = "paper", className = "", children }: DappledPro
     let inView = false;
     let covered = false;
     let started = false;
-    let replaying = false;
     let resizeTimer = 0;
     let lastSketchW = 0;
     let lastSketchH = 0;
@@ -478,55 +476,12 @@ export function Dappled({ tone = "paper", className = "", children }: DappledPro
       lastPt = performance.now();
       scene.gust(nx, ny, 0, 0, 0.72);
     };
-    const onDblClick = (e: MouseEvent) => {
-      if (still || disposed || !inView || !sharedCanopy || replaying) return;
-      if (gates.phase !== "developed") return;
-      if ((e.target as HTMLElement | null)?.closest("button,a,[role='note']")) return;
-      const r = root.getBoundingClientRect();
-      if (r.width < 2 || r.height < 2) return;
-      replaying = true;
-      const rw = Math.round(r.width);
-      const rh = Math.round(r.height);
-      lastSketchW = rw;
-      lastSketchH = rh;
-      sketchAtMs = clock();
-      visitSeedRef.current = freshSeed();
-      const myBuild = ++sketchBuildId;
-      void buildDappledSketchAsync(
-        {
-          canopy: sharedCanopy,
-          tone,
-          atMs: sketchAtMs,
-          width: rw,
-          height: rh,
-          seed: visitSeedRef.current,
-        },
-        () => disposed || myBuild !== sketchBuildId,
-      ).then((built) => {
-        replaying = false;
-        if (!built || disposed || myBuild !== sketchBuildId) return;
-        window.clearTimeout(gates.unmountTimer);
-        gates.sketchReady = false;
-        gates.sketchDone = false;
-        gates.developing = false;
-        gates.phase = "sketch";
-        scene?.resetPose();
-        paintFallback();
-        setSketchInstant(false);
-        setSketchRun((n) => n + 1);
-        setSketchData(built);
-        setPhase("sketch");
-        sync();
-      });
-    };
-
     if (!still) {
       root.addEventListener("pointerenter", onPointerEnter, { passive: true });
       root.addEventListener("pointermove", onPointerMove, { passive: true });
       root.addEventListener("pointerleave", onPointerLeave, { passive: true });
       root.addEventListener("pointercancel", onPointerLeave, { passive: true });
       root.addEventListener("pointerdown", onPointerDown, { passive: true });
-      root.addEventListener("dblclick", onDblClick, { passive: true });
     }
 
     const resized = new ResizeObserver(([e]) => {
@@ -567,7 +522,6 @@ export function Dappled({ tone = "paper", className = "", children }: DappledPro
         root.removeEventListener("pointerleave", onPointerLeave);
         root.removeEventListener("pointercancel", onPointerLeave);
         root.removeEventListener("pointerdown", onPointerDown);
-        root.removeEventListener("dblclick", onDblClick);
       }
       canvas.removeEventListener("webglcontextrestored", onRestored);
       canvas.removeEventListener("webglcontextlost", onLost);
@@ -623,7 +577,7 @@ export function Dappled({ tone = "paper", className = "", children }: DappledPro
           }}
         >
           <DappledSketch
-            key={`${sketchRun}-${sketchData.width}x${sketchData.height}`}
+            key={`${sketchData.width}x${sketchData.height}`}
             sketch={sketchData}
             drawn={sketchInstant}
             active={sketchActive}

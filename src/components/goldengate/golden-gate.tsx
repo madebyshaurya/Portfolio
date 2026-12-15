@@ -59,8 +59,7 @@ export function GoldenGate({ look = "paint", className = "" }: GoldenGateProps) 
   const [sketchActive, setSketchActive] = useState(false);
   const [sketchInstant, setSketchInstant] = useState(false);
   const [lookNow, setLookNow] = useState(look);
-  const [visitSeed, setVisitSeed] = useState(() => (typeof window === "undefined" ? 1937 : freshSeed()));
-  const [sketchKey, setSketchKey] = useState(0);
+  const [visitSeed] = useState(() => (typeof window === "undefined" ? 1937 : freshSeed()));
   const [sfWeather, setSfWeather] = useState<PlaceWeather>(() => fallbackWeather("sf"));
   const [badgeClock, setBadgeClock] = useState<{ clock: Clock; origin: number }>(() => ({
     clock: { at: 0, speed: 1 },
@@ -288,7 +287,7 @@ export function GoldenGate({ look = "paint", className = "" }: GoldenGateProps) 
     });
     ro.observe(el);
 
-    // subtle overlook gaze shift, human eye-focus accommodation, click event & double-click sketch replay
+    // subtle overlook gaze shift, human eye-focus accommodation and the click event
     const normCoords = (e: MouseEvent | PointerEvent) => {
       const rect = el.getBoundingClientRect();
       if (rect.width < 2 || rect.height < 2) return null;
@@ -314,27 +313,10 @@ export function GoldenGate({ look = "paint", className = "" }: GoldenGateProps) 
       const c = normCoords(e);
       if (c) r.triggerEvent(c[0], c[1]);
     };
-    const onDoubleClick = (e: MouseEvent) => {
-      if (!r || !gates.developed || gates.reduced || !onScreen) return;
-      if (e.target !== el && e.target !== canvas) return;
-      window.clearTimeout(gates.unmountTimer);
-      r.setPointer(0, 0, false);
-      gates.sketchReady = false;
-      gates.sketchDone = false;
-      gates.developing = false;
-      gates.developed = false;
-      measureBox();
-      setSketchInstant(false);
-      setVisitSeed(freshSeed());
-      setSketchKey((k) => k + 1);
-      setBadgeEpoch((n) => n + 1);
-      setPhase("sketch");
-    };
     el.addEventListener("pointermove", onPointerMove, { passive: true });
     el.addEventListener("pointerleave", onPointerLeave, { passive: true });
     el.addEventListener("pointercancel", onPointerLeave, { passive: true });
     el.addEventListener("click", onClick);
-    el.addEventListener("dblclick", onDoubleClick);
 
     document.addEventListener("visibilitychange", sync);
     reduce.addEventListener("change", sync);
@@ -349,7 +331,6 @@ export function GoldenGate({ look = "paint", className = "" }: GoldenGateProps) 
       el.removeEventListener("pointerleave", onPointerLeave);
       el.removeEventListener("pointercancel", onPointerLeave);
       el.removeEventListener("click", onClick);
-      el.removeEventListener("dblclick", onDoubleClick);
       canvas.removeEventListener("webglcontextlost", lost);
       canvas.removeEventListener("webglcontextrestored", restored);
       document.removeEventListener("visibilitychange", sync);
@@ -367,7 +348,6 @@ export function GoldenGate({ look = "paint", className = "" }: GoldenGateProps) 
     <div ref={box} data-phase={phase} className={`cursor-default overflow-hidden bg-white ${className}`}>
       {showSketch && (
         <GoldenGateSketch
-          key={sketchKey}
           width={size.w}
           height={size.h}
           seed={visitSeed}

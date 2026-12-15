@@ -10,10 +10,10 @@ export const SITE_TITLE = "Shaurya Gupta — Founding Engineer at Trident (YC S2
 
 /** 146 chars — fits desktop and mobile SERP snippets cleanly without mid-word clipping */
 export const SITE_DESCRIPTION =
-  "Shaurya Gupta — founding engineer at Trident (YC S26) building autonomous AI security. Apple Swift Student Challenge & Buildspace S5 grant winner.";
+  "Shaurya Gupta, 15, helping build Trident (YC S26), autonomous AI security. Apple Swift Student Challenge & Buildspace S5 grant winner.";
 
 export const OG_ALT =
-  "Shaurya Gupta — founding engineer at Trident (YC S26), set beneath sunlit maple leaf shadows on a warm wall";
+  "Shaurya Gupta, helping build Trident (YC S26), set beneath sunlit maple leaf shadows on a warm wall";
 
 export const SITE_KEYWORDS = [
   "Shaurya Gupta",

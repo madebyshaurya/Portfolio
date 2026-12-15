@@ -423,7 +423,7 @@ gl_FragColor = vec4(1.0); }`,
   // dev: ?ggx=a,b,c switches parts off to time them (msaa0, msaa2, norefl, noterrain, nowater, nocity,
   // nobridge, nowire, nosky, noscrub, nolog, allnear; info and tstat report triangle counts)
   const ggx = process.env.NODE_ENV !== "production" ? (new URLSearchParams(location.search).get("ggx") ?? "").split(",") : [];
-  const hdr = track(new THREE.WebGLRenderTarget(2, 2, { type: rtType, samples: ggx.includes("msaa0") ? 0 : ggx.includes("msaa2") ? 2 : 4, depthBuffer: true, depthTexture: hdrDepth, minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter, generateMipmaps: false }));
+  const hdr = track(new THREE.WebGLRenderTarget(2, 2, { type: rtType, samples: ggx.includes("msaa0") ? 0 : ggx.includes("msaa2") || dpr >= 1.75 ? 2 : 4, depthBuffer: true, depthTexture: hdrDepth, minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter, generateMipmaps: false }));
   track(hdrDepth);
   // the fog pass samples the resolved depth while it draws into the multisampled buffer: three must never
   // render straight into the texture (WEBGL_multisampled_render_to_texture), which would make that a feedback loop
@@ -1223,18 +1223,21 @@ gl_FragColor = vec4(1.0); }`,
         const px = cssH < 300 ? 3 : 4;
         cs = ms = 1 / px;
       } else if (phone) {
-        // 0.75 of the device pixels: half resolution smeared the suspenders, truss and lamp posts
-        cs = Math.min(dpr, 2);
-        ms = cs * 0.75;
+        // the canvas at the screen's own pixels (up to 3x), so the browser never stretches it; the scene
+        // at up to 2.5x (a phone footer is small: ~1.2 Mpx there)
+        cs = Math.min(dpr, 3);
+        ms = Math.min(cs, 2.5);
       } else {
-        cs = Math.min(dpr, 1.5);
+        // the canvas at the screen's own pixels: a 1.5x canvas stretched onto a 2x screen was soft everywhere
+        cs = Math.min(dpr, 2);
         ms = cs;
       }
       if (ggx.includes("lowres")) ms *= 0.5;
       if (look !== "pixel") ms *= resScale;
-      // keep the main pass under ~1.4 Mpx on a desktop (a Retina footer at 1.5x was 1.9-2.9 Mpx, 4x
-      // multisampled: ~1.3 CSS px per pixel there is as sharp after post's unsharp mask), 2.4 on a phone
-      const cap = Math.min(1, Math.sqrt((phone ? 2.4e6 : 1.4e6) / (cssW * ms * cssH * ms)));
+      // keep the main pass under ~3.2 Mpx on a desktop (a 1512 px Retina footer is 3.7 Mpx at 2x: drawn at
+      // ~1.87x and upscaled bicubic, then sharpened, it holds the wires), 2.4 on a phone; dense screens
+      // take 2x multisampling instead of 4x (see hdr)
+      const cap = Math.min(1, Math.sqrt((phone ? 2.4e6 : 3.2e6) / (cssW * ms * cssH * ms)));
       const w = Math.max(16, Math.round(cssW * cs)), h = Math.max(16, Math.round(cssH * cs));
       const mw = Math.max(16, Math.round(cssW * ms * cap)), mh = Math.max(16, Math.round(cssH * ms * cap));
       spec = cameraFor(cssW, cssH);
