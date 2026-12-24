@@ -6,7 +6,7 @@ import { site, socials } from "@/components/story/content";
 import { posts } from "@/content/writing";
 
 const onPaper =
-  "relative rounded-[2px] text-zinc-500 decoration-zinc-300 underline-offset-4 transition-[color,opacity] duration-200 after:absolute after:-inset-x-2 after:-inset-y-3 after:content-[''] hover:text-zinc-900 hover:underline active:opacity-70 focus-visible:outline-[1.5px] focus-visible:outline-offset-[3px] focus-visible:outline-zinc-900";
+  "relative rounded-[2px] text-zinc-500 decoration-zinc-300 underline-offset-4 transition-[color,opacity] duration-200 after:absolute after:-inset-x-2.5 after:-inset-y-3 after:content-[''] hover:text-zinc-900 hover:underline active:opacity-70 focus-visible:outline-[1.5px] focus-visible:outline-offset-[3px] focus-visible:outline-zinc-900";
 
 const THEME_PAPER = "#ffffff";
 const THEME_NIGHT = "#161a24";
@@ -142,7 +142,7 @@ export function Footer({ scene, children }: { scene?: ReactNode; children?: Reac
 
   return (
     <footer className="px-6 pb-8 pt-10 sm:px-10">
-      <div className="mx-auto flex max-w-[560px] flex-wrap items-baseline justify-between gap-x-6 gap-y-3 text-[13px]">
+      <div className="mx-auto flex max-w-[532px] flex-wrap items-baseline justify-between gap-x-6 gap-y-3 text-[13px]">
         <Elsewhere className={onPaper} />
         <p className="text-zinc-500">
           <span suppressHydrationWarning>
@@ -156,8 +156,10 @@ export function Footer({ scene, children }: { scene?: ReactNode; children?: Reac
 
 /**
  * Email link that copies the address on a plain click with an in-place
- * crossfade (`email` -> `copied`) and zero horizontal layout shift; modifier
- * clicks or environments without clipboard access fall through to `mailto:`.
+ * crossfade (`email` -> `copied`) and zero horizontal layout shift: the longer
+ * word shares the shorter one's right edge, so it never leaves the column.
+ * Modifier clicks or environments without clipboard access fall through to
+ * `mailto:`.
  */
 function CopyEmail({ text, href, className, pencil }: { text: string; href: string; className: string; pencil: boolean }) {
   const [copied, setCopied] = useState(false);
@@ -204,26 +206,11 @@ function CopyEmail({ text, href, className, pencil }: { text: string; href: stri
           </span>
           <span
             aria-hidden={!copied}
-            className={`pointer-events-none absolute inset-y-0 left-1/2 inline-flex -translate-x-1/2 items-center gap-[2.5px] whitespace-nowrap text-zinc-900 transition-[opacity,filter,transform] duration-[180ms] ease-[cubic-bezier(0.22,1,0.36,1)] ${
+            className={`pointer-events-none absolute inset-y-0 right-0 select-none whitespace-nowrap text-zinc-900 transition-[opacity,filter,transform] duration-[180ms] ease-[cubic-bezier(0.22,1,0.36,1)] ${
               copied ? "scale-100 opacity-100 blur-0" : "scale-[0.96] opacity-0 blur-[2px]"
             }`}
           >
-            <svg
-              aria-hidden
-              focusable="false"
-              viewBox="0 0 12 12"
-              fill="none"
-              className="size-[9.5px] shrink-0 translate-y-[0.5px] text-zinc-700"
-            >
-              <path
-                d="M2.25 6.4 4.75 8.9 9.75 3.4"
-                stroke="currentColor"
-                strokeWidth="1.65"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-              />
-            </svg>
-            <span>copied</span>
+            copied
           </span>
         </span>
       </a>
@@ -282,7 +269,7 @@ export function Elsewhere({ className, pencil = false }: { className: string; pe
                         strokeLinejoin="round"
                       />
                     </svg>
-                    <span className="sr-only"> (opens in a new tab)</span>
+                    <span className="sr-only select-none"> (opens in a new tab)</span>
                   </>
                 )}
               </a>

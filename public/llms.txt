@@ -1,25 +1,24 @@
 # Shaurya Gupta
 
-> Founding engineer at Trident (YC S26), building an autonomous security team for the AI era. From Hamilton, Ontario. Apple Swift Student Challenge winner and Buildspace S5 grant winner.
+> Helping build Trident (YC S26), an autonomous security team for the AI era. From Hamilton, Ontario. Apple Swift Student Challenge winner and Buildspace S5 grant winner.
 
 ## About
 
 - Name: Shaurya Gupta (online: madebyshaurya, shauryag)
 - Location: Hamilton, Ontario, Canada
-- Current role: Founding Engineer at Trident (YC S26) — https://tridentsecurity.io
+- Now: helping build Trident (YC S26) — https://trident.security
 - Started coding at 9 on Scratch, got a first MacBook at 11, and taught himself Swift.
 
 ## Projects & Recognition
 
-- [Trident (YC S26)](https://tridentsecurity.io): Founding engineer building an autonomous security team for the AI era.
+- [Trident (YC S26)](https://trident.security): Helping build an autonomous security team for the AI era.
 - [Fizzix](https://github.com/madebyshaurya/Fizzix): Physics playground for iPad; Apple Swift Student Challenge winner (WWDC).
-- [Ace It / Buildspace S5](https://buildspace.so/s5/ty-s5): Study app turning notes into flashcards and quizzes; youngest of 20 grant winners out of 75,000 in Buildspace S5.
+- [Ace It / Buildspace S5](https://buildspace.so/s5/ty-s5): Study app turning notes into flashcards and quizzes; youngest of 20 grant winners out of 70,000 in Buildspace S5.
 - [SpendSmart](https://github.com/madebyshaurya/SpendSmart): Open-source AI receipt tracker (1.6M views on launch).
 
 ## Links
 
 - Website: https://www.shauryag.com
-- Resume: https://www.shauryag.com/resume.pdf
 - GitHub: https://github.com/madebyshaurya
 - X (Twitter): https://x.com/madebyshaurya
 - LinkedIn: https://linkedin.com/in/shauryaguptaaa

@@ -1,12 +1,13 @@
 import { Fragment } from "react";
-import { LiveAge } from "@/components/live-age";
+import { ageToday } from "@/lib/age";
 import { age, marks, signature, story, storyLinks, type Link } from "./content";
 import { pencilHand } from "./fonts";
 import { PencilLayer, type MarkSpec } from "./pencil-layer";
 import { segment, smarten, type Piece, type Run } from "./segments";
 import { Signature } from "./signature";
 
-// cut once, when the module loads: the text only changes with a deploy
+// cut once, when the module loads: the text only changes with a deploy (his age, which
+// doesn't wait for one, is filled in as it renders)
 const storyRuns = segment(story, storyLinks, marks, age);
 const specs: MarkSpec[] = marks.map((m) => ({
   kind: m.kind,
@@ -30,9 +31,9 @@ export function Story({ className = "" }: { className?: string }) {
         opens in a new tab
       </span>
       <PencilLayer marks={specs}>
-        <div className="space-y-[1.35em] text-left sm:text-justify sm:[text-align-last:left]">
+        <div className="space-y-[1.35em] text-left">
           {storyRuns.map((runs, i) => (
-            <p key={i} className="sm:[text-wrap:normal]">
+            <p key={i}>
               <Runs runs={runs} links={storyLinks} prefix="s" />
             </p>
           ))}
@@ -84,7 +85,7 @@ function Runs({ runs, links, prefix }: { runs: Run[]; links: Link[]; prefix: str
 }
 
 function Bit({ piece }: { piece: Piece }) {
-  if (piece.age) return <LiveAge />;
+  if (piece.age) return <Fragment>{ageToday()}</Fragment>;
   if (!piece.marks.length) return <Fragment>{piece.text}</Fragment>;
   // a loop can't go round a phrase that breaks across two lines, and needs a little room each side
   const loop = piece.marks.some((m) => marks[m]?.kind === "circle");

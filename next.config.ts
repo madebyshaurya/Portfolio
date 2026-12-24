@@ -23,6 +23,9 @@ const nextConfig: NextConfig = {
     { source: "/books", destination: "/", permanent: true },
     { source: "/v", destination: "/", permanent: true },
     { source: "/v/:path*", destination: "/", permanent: true },
+    // the old resume is taken down, but a new one may go back at either address: temporary
+    { source: "/resume", destination: "/", permanent: false },
+    { source: "/resume.pdf", destination: "/", permanent: false },
   ],
   headers: () => [
     {
@@ -47,14 +50,6 @@ const nextConfig: NextConfig = {
   ],
   images: {
     qualities: [50, 75],
-    remotePatterns: [
-      { hostname: "api.microlink.io" },
-      { hostname: "images.unsplash.com" },
-      { hostname: "plus.unsplash.com" },
-      { hostname: "images.cnippet.dev" },
-      { hostname: "github.com" },
-      { hostname: "avatars.githubusercontent.com" },
-    ],
   },
 };
 

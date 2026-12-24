@@ -20,7 +20,7 @@ export default function NotFound() {
   return (
     <div data-page="home" className="flex min-h-svh flex-1 flex-col bg-white">
       <main className="flex-1 px-6 pt-24 sm:pt-40">
-        <div className="mx-auto max-w-[560px] text-[1rem] leading-[1.68] text-zinc-900">
+        <div className="mx-auto max-w-[532px] text-[1rem] leading-[1.68] text-zinc-900">
           <Link
             href="/"
             className="rounded-[2px] text-[14px] font-medium transition-colors duration-200 hover:text-zinc-500 focus-visible:outline-[1.5px] focus-visible:outline-offset-[3px] focus-visible:outline-zinc-900"

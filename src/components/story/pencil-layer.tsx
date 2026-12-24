@@ -9,8 +9,9 @@
 //   circle, or arrow-note), seeded freshly once per visit and kept stable
 //   across resizes, drawn once when it scrolls into view;
 // - links ([data-pl]): a fine graphite line at rest (kept crisp on 1x screens),
-//   and a firmer stroke drawn on hover. Covered links ([data-pl-cover]) darken
-//   the mark over them instead.
+//   and a firmer stroke drawn on hover. Covered links ([data-pl-cover]) have a
+//   mark for a resting line: a faint printed one (globals.css) holds its place
+//   until the mark is drawn, and on hover the pencil goes over it once more.
 
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { flushSync } from "react-dom";
@@ -59,6 +60,10 @@ const REST_OPACITY = 0.76;
 const REST_1X_OPACITY = 0.62;
 /** a margin note only for a phrase this close (px) to that edge of the column */
 const NEAR_EDGE = 64;
+/** how much lower (px) the second pass on a covered link sits than other links' hover line, so it lands just under the mark, not on it */
+const SECOND_PASS = 4.2;
+/** how long (ms) a tapped link keeps its line once the finger lifts: enough to finish drawing it and be seen */
+const TAP_HOLD = 700;
 
 type Note = {
   layout: HandwritingLayout;
@@ -145,16 +150,20 @@ function linesOf(els: Element[], o: DOMRect): Line[] {
     const cs = getComputedStyle(el);
     const size = parseFloat(cs.fontSize) || 16;
     const ratio = baselineRatio(`${cs.fontWeight} ${size}px ${cs.fontFamily}`);
+    // a focused link is padded to make room for its ring, which its rects include and its text doesn't
+    const padTop = parseFloat(cs.paddingTop) || 0;
+    const padY = padTop + (parseFloat(cs.paddingBottom) || 0);
     for (const r of el.getClientRects()) {
       if (r.width < 0.5) continue;
-      const y = r.top - o.top;
+      const y = r.top + padTop - o.top;
+      const h = r.height - padY;
       const same = lines.find((l) => Math.abs(l.y - y) < 4);
       if (same) {
         const right = Math.max(same.x + same.w, r.right - o.left);
         same.x = Math.min(same.x, r.left - o.left);
         same.w = right - same.x;
       } else {
-        lines.push({ x: r.left - o.left, y, w: r.width, h: r.height, baseline: y + r.height * ratio, size });
+        lines.push({ x: r.left - o.left, y, w: r.width, h, baseline: y + h * ratio, size });
       }
     }
   }
@@ -268,6 +277,13 @@ function coveringMarks(el: Element): string[] {
     for (const i of (m.getAttribute("data-mark") ?? "").split(" ")) if (i) keys.add(`m${i}`);
   }
   return [...keys];
+}
+
+/** the pencil is on this mark: any covered link under it lets go of its faint printed line */
+function inkOver(root: HTMLElement, key: string) {
+  for (const el of root.querySelectorAll("[data-pl-cover]")) {
+    if (el.closest("[data-pencil-layer]") === root && coveringMarks(el).includes(key)) el.setAttribute("data-inked", "");
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -505,16 +521,26 @@ function measure(
     });
   });
 
-  // links: fine graphite line at rest, firmer stroke drawn on hover
+  // links: fine graphite line at rest (a covered one has its mark), firmer stroke drawn on hover
   for (const el of root.querySelectorAll<HTMLElement>("[data-pl]")) {
-    if (!owned(el) || el.hasAttribute("data-pl-cover")) continue;
+    if (!owned(el)) continue;
+    const covered = el.hasAttribute("data-pl-cover");
     const lines = linesOf([el], o);
     if (!lines.length) continue;
     const key = el.dataset.pl!;
     const seed = seedFor(`link:${key}`);
     const stop = stopAfter([el], lines[lines.length - 1], o);
     const stopOn = (j: number) => (j === lines.length - 1 ? stop : Infinity);
-    const strokes = lines.flatMap((ln, j) => underline(ln, seed + 31 + j * 53, "hover", undefined, 1, stopOn(j)));
+    const strokes = lines.flatMap((ln, j) =>
+      underline(
+        covered ? { ...ln, baseline: ln.baseline + SECOND_PASS } : ln,
+        seed + 31 + j * 53,
+        "hover",
+        undefined,
+        1,
+        stopOn(j),
+      ),
+    );
     const steps = sequence(
       strokes.map((s) => clamp(170 + s.length * 1.0, 220, 460)),
       0,
@@ -523,9 +549,10 @@ function measure(
     const dpr = window.devicePixelRatio || 1;
     const origin = Math.round((o.top + box.y) * dpr);
     const snap = crisp ? (y: number) => box.y + (Math.floor(origin + (y - box.y) * dpr) + 0.5 - origin) / dpr : undefined;
-    const rest = el.hasAttribute("data-pl-bare")
-      ? []
-      : lines.flatMap((ln, j) => underline(ln, seed + j * 53, "rest", snap, 1 / dpr, stopOn(j)));
+    const rest =
+      covered || el.hasAttribute("data-pl-bare")
+        ? []
+        : lines.flatMap((ln, j) => underline(ln, seed + j * 53, "rest", snap, 1 / dpr, stopOn(j)));
     inks.push({
       key,
       kind: "link",
@@ -541,11 +568,16 @@ function measure(
   return inks;
 }
 
+/**
+ * What a layout looks like, to tell when it has changed. Whether a mark is
+ * drawn isn't part of it: that moves nothing, and a phone's address bar
+ * resizes the window while marks are still being drawn.
+ */
 const signature = (inks: Ink[]) =>
   inks
     .map(
       (k) =>
-        `${k.key}:${k.box.x},${k.box.y},${k.box.w},${k.box.h}:${k.drawn ? 1 : 0}${k.crisp ? "c" : ""}:${k.note ? k.note.layout.width.toFixed(1) : ""}`,
+        `${k.key}:${k.box.x},${k.box.y},${k.box.w},${k.box.h}:${k.crisp ? "c" : ""}:${k.note ? k.note.layout.width.toFixed(1) : ""}`,
     )
     .join("|");
 
@@ -614,6 +646,14 @@ function hide(svg: SVGSVGElement, ink?: Ink) {
 
 const NONE: MarkSpec[] = [];
 
+/** a finger's (or pen's) last tap: what it's on, until its line has had its moment */
+type Tap = { on: EventTarget | null; timer: number };
+
+/** whether the pointer is on a link. Touch screens leave :hover on whatever was tapped last, so after a tap only the tap counts */
+function pointedAt(host: Element, tap: Tap | null): boolean {
+  return tap ? tap.on instanceof Node && host.contains(tap.on) : host.matches(":hover");
+}
+
 export function PencilLayer({
   marks = NONE,
   className = "",
@@ -636,6 +676,8 @@ export function PencilLayer({
     still: false,
     runs: new Map<string, () => void>(),
     hotMarks: new Set<string>(),
+    /** null while the pointer is a mouse */
+    tap: null as Tap | null,
   });
 
   // measure once fonts load, and again whenever layout changes
@@ -727,28 +769,39 @@ export function PencilLayer({
           const ink = state.inks.find((k) => k.key === key);
           if (!ink || state.drawn.has(key)) continue;
           state.drawn.add(key);
-          const t = window.setTimeout(() => state.runs.set(key, play(svg, ink)), 180);
+          const t = window.setTimeout(() => {
+            inkOver(root, key);
+            state.runs.set(key, play(svg, ink));
+          }, 180);
           state.runs.set(key, () => clearTimeout(t));
         }
       },
-      { rootMargin: "0px 0px -14% 0px", threshold: 0.6 },
+      { rootMargin: "0px 0px -4% 0px", threshold: 0.6 },
     );
+
+    // a new layout mid-drawing shows the ink whole; the drawing has to stop first, or it would cut it back
+    const complete = (svg: SVGSVGElement, ink: Ink) => {
+      state.runs.get(ink.key)?.();
+      state.runs.delete(ink.key);
+      finish(svg, ink);
+    };
 
     for (const ink of inks) {
       if (ink.kind !== "mark") continue;
       const svg = svgOf(ink.key);
       if (!svg) continue;
-      if (ink.drawn) finish(svg, ink);
-      else io.observe(svg);
+      if (ink.drawn) {
+        inkOver(root, ink.key);
+        complete(svg, ink);
+      } else io.observe(svg);
     }
 
     for (const el of root.querySelectorAll<HTMLElement>("[data-pl]")) {
-      if (el.closest("[data-pencil-layer]") !== root || !shouldShow(el)) continue;
+      if (el.closest("[data-pencil-layer]") !== root || !shouldShow(el, state.tap)) continue;
       if (el.hasAttribute("data-pl-cover")) {
         for (const key of coveringMarks(el)) {
           applyHot(svgOf(key), true, state.still);
         }
-        continue;
       }
       const svg = svgOf(el.dataset.pl!);
       const ink = inks.find((k) => k.key === el.dataset.pl);
@@ -757,7 +810,7 @@ export function PencilLayer({
         applyHot(svg, true, state.still);
         g.dataset.on = "1";
         g.style.opacity = "1";
-        finish(svg, ink);
+        complete(svg, ink);
       }
     }
     for (const key of state.hotMarks) {
@@ -812,7 +865,8 @@ export function PencilLayer({
     if (related instanceof Node && host.contains(related)) return;
     const pinned = el.hasAttribute("data-pinned");
     const focused = host.matches(":focus-visible");
-    const hovered = host.matches(":hover");
+    const state = live.current;
+    const hovered = pointedAt(host, state.tap);
     const on =
       why === "enter"
         ? true
@@ -822,12 +876,10 @@ export function PencilLayer({
             ? pinned || hovered
             : pinned || hovered || focused;
 
-    const state = live.current;
     if (el.hasAttribute("data-pl-cover")) {
       for (const key of coveringMarks(el)) {
         applyHot(overlay.querySelector<SVGSVGElement>(`svg[data-pk="${key}"]`), on, state.still);
       }
-      return;
     }
 
     const key = el.dataset.pl!;
@@ -855,19 +907,35 @@ export function PencilLayer({
     }
   };
 
+  /** lets go of a tapped link's line, unless the pointer is back on that same link at `next` */
+  const endTap = (next: EventTarget | null) => {
+    const { tap } = live.current;
+    if (!tap?.on) return;
+    const { on } = tap;
+    clearTimeout(tap.timer);
+    tap.on = null;
+    toggle(on, next, "leave");
+  };
+
   return (
     <div
       ref={rootRef}
       data-pencil-layer=""
       className={`relative ${className}`}
       onPointerOver={(e) => {
+        endTap(e.target);
+        live.current.tap = e.pointerType === "mouse" ? null : { on: e.target, timer: 0 };
         toggle(e.target, e.relatedTarget, "enter");
         if (e.pointerType !== "touch") toggleMarks(e.target, e.relatedTarget, true);
       }}
       onPointerOut={(e) => {
-        toggle(e.target, e.relatedTarget, "leave");
+        const { tap } = live.current;
+        if (e.pointerType === "mouse") toggle(e.target, e.relatedTarget, "leave");
+        else if (tap?.on) tap.timer = window.setTimeout(() => endTap(null), TAP_HOLD);
         if (e.pointerType !== "touch") toggleMarks(e.target, e.relatedTarget, false);
       }}
+      // the tap turned into a scroll, so there's nothing to answer (this comes just before the pointerout)
+      onPointerCancel={() => endTap(null)}
       onPointerLeave={clearMarks}
       onFocus={(e) => toggle(e.target, e.relatedTarget, "focus")}
       onBlur={(e) => toggle(e.target, e.relatedTarget, "blur")}
@@ -885,8 +953,6 @@ export function PencilLayer({
     </div>
   );
 }
-
-const HOT_TRANSITION = "filter 200ms ease, transform 240ms cubic-bezier(0.22, 1, 0.36, 1)";
 
 function hotTransform(mk: string | undefined): string {
   switch (mk) {
@@ -934,9 +1000,9 @@ function markKeysFromTarget(el: Element, root: HTMLElement): string[] {
   return [];
 }
 
-function shouldShow(el: HTMLElement): boolean {
+function shouldShow(el: HTMLElement, tap: Tap | null): boolean {
   const host = el.closest("a,button") ?? el;
-  return el.hasAttribute("data-pinned") || host.matches(":hover") || host.matches(":focus-visible");
+  return el.hasAttribute("data-pinned") || pointedAt(host, tap) || host.matches(":focus-visible");
 }
 
 const PAPER_ORIGIN: Pt = { x: 0, y: 0 };
@@ -957,7 +1023,7 @@ function Graphite({ ink, id }: { ink: Ink; id: string }) {
       data-pk={ink.key}
       data-mk={mk}
       className="pl-svg"
-      style={{ left: x, top: y, width: w, height: h, transition: HOT_TRANSITION, transformOrigin: origin }}
+      style={{ left: x, top: y, width: w, height: h, transformOrigin: origin }}
       viewBox={`${x} ${y} ${w} ${h}`}
       focusable="false"
     >

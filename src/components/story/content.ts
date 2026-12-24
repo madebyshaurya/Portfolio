@@ -9,7 +9,7 @@
 export const story: string[] = [
   "i'm shaurya, 15, from hamilton. i started coding at 9 on scratch, got my first macbook at 11, and taught myself swift.",
   "at 13 i won apple's swift student challenge with fizzix, a physics playground for ipad. they invited me to my first wwdc, where i got to meet tim cook and mkbhd.",
-  "that summer during buildspace s5, i made ace it to turn notes into flashcards and quizzes. people paid for it, and i was the youngest of 20 grant winners out of 75,000.",
+  "that summer during buildspace s5, i made ace it to turn notes into flashcards and quizzes. people paid for it, and i was the youngest of 20 grant winners out of 70,000.",
   "at 14 i built spendsmart, an open-source ai receipt tracker, and got my first taste of going viral.",
   "now i'm helping build trident, a yc s26 startup making an autonomous security team for the ai era.",
   "if you're building something cool, i'd love to hear about it.",
@@ -18,7 +18,7 @@ export const story: string[] = [
 /** signed in pencil under the story */
 export const signature = "shaurya";
 
-/** the first time this number appears in the story, it's shown live (and ticks over on his birthday) */
+/** the first time this number appears in the story, his age today goes in its place (lib/age.ts), so it never needs changing here */
 export const age = "15";
 
 export type Link = { text: string; href: string };
@@ -32,7 +32,7 @@ export const storyLinks: Link[] = [
   { text: "buildspace s5", href: "https://buildspace.so" },
   { text: "20 grant winners", href: "https://buildspace.so/s5/ty-s5" },
   { text: "spendsmart", href: "https://github.com/madebyshaurya/SpendSmart" },
-  { text: "trident", href: "https://tridentsecurity.io" },
+  { text: "trident", href: "https://trident.security" },
   { text: "hear about it", href: "mailto:shaurya50211@gmail.com" },
 ];
 
@@ -56,6 +56,4 @@ export const socials: Link[] = [
 
 export const site = {
   name: "Shaurya Gupta",
-  /** search results and link previews */
-  description: "i'm shaurya, 15, helping build trident (yc s26), an autonomous security team for the ai era.",
 };

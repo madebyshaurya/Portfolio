@@ -152,8 +152,8 @@ export function signatureStrokes(opts: SignatureOptions = {}): SignatureResult {
   const xH = xS + sW + 0.44 + j(0.055);
   const xA1 = xH + hW + 0.34 + j(0.05);
   const xU = xA1 + a1W + 0.41 + j(0.05);
-  const xR = xU + uW + 0.41 + j(0.05);
-  const xY = xR + rArm + 0.32 + j(0.055);
+  const xR = xU + uW + 0.47 + j(0.05);
+  const xY = xR + rArm + 0.17 + j(0.055);
   const xA2 = xY + yCupW + 0.38 + j(0.05);
 
   // -------------------------------------------------------------------------

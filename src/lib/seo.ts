@@ -1,16 +1,20 @@
 import { socials } from "@/components/story/content";
 import type { Post } from "@/content/writing/types";
+import { ageToday } from "./age";
 
 export const SITE_URL = "https://www.shauryag.com";
 export const SITE_NAME = "Shaurya Gupta";
 export const SITE_HANDLE = "@madebyshaurya";
 
-/** 53 chars — clear identity + primary search entities without SERP truncation */
-export const SITE_TITLE = "Shaurya Gupta — Founding Engineer at Trident (YC S26)";
+/** 45 chars — clear identity + primary search entities without SERP truncation */
+export const SITE_TITLE = "Shaurya Gupta, helping build Trident (YC S26)";
 
-/** 146 chars — fits desktop and mobile SERP snippets cleanly without mid-word clipping */
-export const SITE_DESCRIPTION =
-  "Shaurya Gupta, 15, helping build Trident (YC S26), autonomous AI security. Apple Swift Student Challenge & Buildspace S5 grant winner.";
+/**
+ * 134 chars — fits desktop and mobile SERP snippets cleanly without mid-word clipping.
+ * A function, called at each render, so his age in it stays today's.
+ */
+export const siteDescription = () =>
+  `Shaurya Gupta, ${ageToday()}, helping build Trident (YC S26), autonomous AI security. Apple Swift Student Challenge & Buildspace S5 grant winner.`;
 
 export const OG_ALT =
   "Shaurya Gupta, helping build Trident (YC S26), set beneath sunlit maple leaf shadows on a warm wall";
@@ -19,7 +23,6 @@ export const SITE_KEYWORDS = [
   "Shaurya Gupta",
   "shauryag",
   "madebyshaurya",
-  "Founding Engineer",
   "Trident",
   "Trident Security",
   "YC S26",
@@ -37,8 +40,8 @@ export const SITE_KEYWORDS = [
 const PERSON_ID = `${SITE_URL}/#person`;
 const WEBSITE_ID = `${SITE_URL}/#website`;
 const PROFILE_PAGE_ID = `${SITE_URL}/#profilepage`;
-const TRIDENT_ID = "https://tridentsecurity.io/#organization";
-const OG_IMAGE_URL = `${SITE_URL}/opengraph-image.png`;
+const TRIDENT_ID = "https://trident.security/#organization";
+const OG_IMAGE_URL = `${SITE_URL}/opengraph-image.jpg`;
 
 const socialProfiles = socials.filter((s) => s.href.startsWith("http")).map((s) => s.href);
 
@@ -47,6 +50,7 @@ const socialProfiles = socials.filter((s) => s.href.startsWith("http")).map((s) 
  * Trident Organization, and notable SoftwareApplication projects.
  */
 export function homeJsonLd() {
+  const description = siteDescription();
   return {
     "@context": "https://schema.org",
     "@graph": [
@@ -56,7 +60,7 @@ export function homeJsonLd() {
         url: SITE_URL,
         name: SITE_NAME,
         alternateName: ["shauryag", "madebyshaurya"],
-        description: SITE_DESCRIPTION,
+        description,
         inLanguage: "en-US",
         publisher: { "@id": PERSON_ID },
       },
@@ -65,7 +69,7 @@ export function homeJsonLd() {
         "@id": PROFILE_PAGE_ID,
         url: SITE_URL,
         name: SITE_TITLE,
-        description: SITE_DESCRIPTION,
+        description,
         inLanguage: "en-US",
         isPartOf: { "@id": WEBSITE_ID },
         mainEntity: { "@id": PERSON_ID },
@@ -81,7 +85,7 @@ export function homeJsonLd() {
         "@type": "Organization",
         "@id": TRIDENT_ID,
         name: "Trident",
-        url: "https://tridentsecurity.io",
+        url: "https://trident.security",
         description: "YC S26 startup building an autonomous security team for the AI era.",
       },
       {
@@ -99,8 +103,7 @@ export function homeJsonLd() {
           width: 1200,
           height: 630,
         },
-        jobTitle: "Founding Engineer",
-        description: SITE_DESCRIPTION,
+        description,
         homeLocation: {
           "@type": "Place",
           name: "Hamilton, Ontario, Canada",
@@ -114,7 +117,7 @@ export function homeJsonLd() {
         worksFor: { "@id": TRIDENT_ID },
         award: [
           "Apple Swift Student Challenge Winner (WWDC)",
-          "Buildspace S5 Grant Winner (20 of 75,000)",
+          "Buildspace S5 Grant Winner (20 of 70,000)",
         ],
         knowsAbout: [
           "Autonomous AI Security",
@@ -148,7 +151,7 @@ export function homeJsonLd() {
         applicationCategory: "EducationalApplication",
         description: "Turns study notes into flashcards and quizzes; built during Buildspace S5.",
         url: "https://buildspace.so/s5/ty-s5",
-        award: "Buildspace S5 Grant Winner (20 of 75,000)",
+        award: "Buildspace S5 Grant Winner (20 of 70,000)",
         author: { "@id": PERSON_ID },
         creator: { "@id": PERSON_ID },
       },

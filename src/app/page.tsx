@@ -17,15 +17,14 @@ export const metadata: Metadata = {
 // the browser's own chrome in the page's white
 export const viewport: Viewport = { themeColor: "#ffffff" };
 
-/** the reading column (~70ch at 16px, balanced for justified letter prose) */
-const column = "mx-auto w-full max-w-[560px]";
+/** the reading column (~70ch at 16px, the width where the story's left-aligned lines end most evenly) */
+const column = "mx-auto w-full max-w-[532px]";
 
-// (the ::after grows each link's tap target to about 40 px tall without moving the line;
+// (the ::after grows each link's tap target to about 40 px tall, and sideways until it meets
+// the next link's, without moving the line;
 // the pencil layer around them draws the underline on hover)
 const caption =
-  "relative rounded-[2px] text-zinc-500 transition-[color,opacity] duration-200 after:absolute after:-inset-x-2 after:-inset-y-3 after:content-[''] hover:text-zinc-900 active:opacity-70 focus-visible:text-zinc-900 focus-visible:outline-[1.5px] focus-visible:outline-offset-[3px] focus-visible:outline-zinc-900";
-
-const structuredData = serializeJsonLd(homeJsonLd());
+  "relative rounded-[2px] text-zinc-500 transition-[color,opacity] duration-200 after:absolute after:-inset-x-2.5 after:-inset-y-3 after:content-[''] hover:text-zinc-900 active:opacity-70 focus-visible:text-zinc-900 focus-visible:outline-[1.5px] focus-visible:outline-offset-[3px] focus-visible:outline-zinc-900";
 
 /**
  * The homepage, and the whole site: sunlight through a tree as you arrive
@@ -37,7 +36,7 @@ const structuredData = serializeJsonLd(homeJsonLd());
 export default function Home() {
   return (
     <div data-page="home" className="flex min-h-svh flex-1 flex-col bg-white">
-      <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: structuredData }} />
+      <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: serializeJsonLd(homeJsonLd()) }} />
       <div className="px-3 pt-3 sm:px-4 sm:pt-4 print:hidden">
         <div data-hero-frame="" className="relative">
           <div role="img" aria-label="Leaf shadows moving on a wall, lit by the sun, or after dark by a street lamp">
