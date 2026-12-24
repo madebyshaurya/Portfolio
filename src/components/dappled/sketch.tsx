@@ -230,7 +230,8 @@ export const DappledSketch = memo(function DappledSketch({
         stop = null;
         return false;
       }
-      const dt = lastNow ? Math.min(64, Math.max(0, now - lastNow)) : 0;
+      // a slow frame is caught up in full, so a busy device draws at the same pace; only a real stall is cut short
+      const dt = lastNow ? Math.min(250, Math.max(0, now - lastNow)) : 0;
       lastNow = now;
       elapsed += dt;
       const frac = clamp01(elapsed / totalDur);

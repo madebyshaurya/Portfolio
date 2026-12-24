@@ -132,7 +132,7 @@ export function clientToZone(clientX: number, clientY: number, r: PageRects): { 
     };
   }
   if (r.main && r.main.height > 1) {
-    const colW = r.col && r.col.width > 1 ? r.col.width : Math.min(560, r.vw);
+    const colW = r.col && r.col.width > 1 ? r.col.width : Math.min(532, r.vw);
     const colCenter = r.col && r.col.width > 1 ? r.col.left + r.col.width / 2 : r.vw / 2;
     return {
       z: 1,
@@ -157,7 +157,7 @@ export function zoneToClient(z: ActiveZone, u: number, v: number, r: PageRects):
     y = r.footer.top + v * r.footer.height;
   } else {
     if (!r.main || r.main.height < 2) return null;
-    const colW = r.col && r.col.width > 1 ? r.col.width : Math.min(560, r.vw);
+    const colW = r.col && r.col.width > 1 ? r.col.width : Math.min(532, r.vw);
     const colCenter = r.col && r.col.width > 1 ? r.col.left + r.col.width / 2 : r.vw / 2;
     x = colCenter + u * colW;
     y = r.main.top + v * r.main.height;

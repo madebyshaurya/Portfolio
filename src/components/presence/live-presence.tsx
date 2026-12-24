@@ -38,6 +38,8 @@ type PeerPhysics = {
   sy: number;
   inView: boolean;
   initialized: boolean;
+  /** gone from the page, still fading out here; the loop drops them once they're clear */
+  leaving: boolean;
   lastMoveAt: number;
 };
 
@@ -54,6 +56,7 @@ const IDLE_DIM_MS = 8_000; // still reading: dim a little, never vanish while th
 const PROXIMITY_PX = 36;
 const EDGE_INSET_PX = 6; // off-screen visitors rest this far inside the screen edge
 const EDGE_OPACITY = 0.5;
+const GONE_OPACITY = 0.02; // a leaving cursor this faint is dropped
 const SPRING_K = 290;
 const SPRING_D = 32; // critically damped (~2 * sqrt(290) = 34)
 const RIPPLE_MS = 460;
@@ -138,8 +141,8 @@ export function LivePresence() {
       const dt = lastFrameRef.current > 0 ? Math.min(0.05, Math.max(0.001, (now - lastFrameRef.current) / 1000)) : 1 / 60;
       lastFrameRef.current = now;
 
-      const reduced = reducedRef.current;
       let anyBusy = false;
+      let anyGone = false;
 
       for (const peer of peersRef.current.values()) {
         const el = domRefs.current.get(peer.id);
@@ -148,7 +151,8 @@ export function LivePresence() {
           continue;
         }
 
-        if (!peer.initialized || reduced) {
+        const arriving = !peer.initialized;
+        if (arriving) {
           peer.x = peer.tx;
           peer.y = peer.ty;
           peer.vx = 0;
@@ -176,9 +180,17 @@ export function LivePresence() {
         const age = now - peer.lastMoveAt;
         const ptr = lastLocalPtrRef.current;
         const near = ptr.active && Math.hypot(ptr.x - peer.sx, ptr.y - peer.sy) <= PROXIMITY_PX;
-        const targetOpacity = near ? 1 : onEdge ? EDGE_OPACITY : age < IDLE_DIM_MS ? 1 : 0.6;
-        peer.opacity += (targetOpacity - peer.opacity) * Math.min(1, dt * (targetOpacity > peer.opacity ? 12 : 5.5));
+        const targetOpacity = peer.leaving ? 0 : near ? 1 : onEdge ? EDGE_OPACITY : age < IDLE_DIM_MS ? 1 : 0.6;
+        // leaving fades at the same rate as arriving; dimming is slower
+        const rate = peer.leaving || targetOpacity > peer.opacity ? 12 : 5.5;
+        peer.opacity += (targetOpacity - peer.opacity) * Math.min(1, dt * rate);
         if (Math.abs(targetOpacity - peer.opacity) < 0.008) peer.opacity = targetOpacity;
+        if (peer.leaving && peer.opacity < GONE_OPACITY) {
+          el.style.opacity = "0";
+          peersRef.current.delete(peer.id);
+          anyGone = true;
+          continue;
+        }
 
         const dx = Math.abs(peer.tx - peer.x);
         const dy = Math.abs(peer.ty - peer.y);
@@ -206,6 +218,8 @@ export function LivePresence() {
         const arrow = el.firstElementChild as HTMLElement | null;
         if (arrow) {
           const turn = rot !== 0 ? rot : peer.angle;
+          // the arrow turns between directions (CSS transition), but one that just arrived already faces the right way
+          arrow.style.transitionDuration = arriving ? "0s" : "";
           arrow.style.transform = turn === 0 ? "" : `rotate(${turn.toFixed(2)}deg)`;
         }
         // keep the country label on screen: flip it left near the right edge, lift it at the bottom edge
@@ -221,6 +235,7 @@ export function LivePresence() {
         }
       }
 
+      if (anyGone) syncPeerList();
       if (anyBusy) {
         rafRef.current = window.requestAnimationFrame(step);
       } else {
@@ -241,7 +256,7 @@ export function LivePresence() {
       rafRef.current = 0;
       window.clearTimeout(idleTimerRef.current);
     };
-  }, [scheduleIdleCheck]);
+  }, [scheduleIdleCheck, syncPeerList]);
 
   // WebSocket lifecycle + semantic page coordinate sync
   useEffect(() => {
@@ -261,6 +276,10 @@ export function LivePresence() {
     reducedRef.current = reduceMq.matches;
     const onReduceChange = () => {
       reducedRef.current = reduceMq.matches;
+      if (!reduceMq.matches) return; // they come back with their next move
+      peersRef.current.clear();
+      domRefs.current.clear();
+      syncPeerList();
     };
     reduceMq.addEventListener("change", onReduceChange);
 
@@ -313,6 +332,9 @@ export function LivePresence() {
     };
 
     const upsertPeer = (id: string, cc: string, z: ActiveZone, u: number, v: number, seenAt: number) => {
+      // under reduced motion nobody's cursor is drawn: gliding is motion, and without the glide they hop.
+      // the socket stays open, so this visitor still shows up for everyone else
+      if (reducedRef.current) return;
       const r = rectsRef.current ?? measurePageRects();
       rectsRef.current = r;
       const pt = zoneToClient(z, u, v, r);
@@ -327,6 +349,7 @@ export function LivePresence() {
         existing.tx = pt.x;
         existing.ty = pt.y;
         existing.inView = pt.inView;
+        existing.leaving = false; // back before the fade finished: it comes up again from where it was
         existing.lastMoveAt = seenAt;
       } else {
         peersRef.current.set(id, {
@@ -347,6 +370,7 @@ export function LivePresence() {
           sy: pt.y,
           inView: pt.inView,
           initialized: false,
+          leaving: false,
           lastMoveAt: seenAt,
         });
         syncPeerList();
@@ -355,7 +379,15 @@ export function LivePresence() {
     };
 
     const removePeer = (id: string) => {
-      if (!peersRef.current.delete(id)) return;
+      const peer = peersRef.current.get(id);
+      if (!peer) return;
+      // fade out the way they faded in, unless nothing is drawn yet or no frames are running to fade with
+      if (!document.hidden && peer.opacity >= GONE_OPACITY) {
+        peer.leaving = true;
+        wakeSpringRef.current();
+        return;
+      }
+      peersRef.current.delete(id);
       domRefs.current.delete(id);
       syncPeerList();
       if (peersRef.current.size === 0) {
@@ -414,7 +446,8 @@ export function LivePresence() {
           const prevCount = onlineCountRef.current;
           onlineCountRef.current = Math.max(1, msg.n);
 
-          peersRef.current.clear();
+          // everyone starts to leave; whoever is in the snapshot is still here and stays
+          for (const pid of peersRef.current.keys()) removePeer(pid);
           const wallNow = Date.now();
           for (const [pid, p] of Object.entries(msg.c)) {
             if (p.z === 0 || p.z === 1 || p.z === 2) {
@@ -445,7 +478,11 @@ export function LivePresence() {
 
         if (msg.t === "k") {
           upsertPeer(msg.id, msg.cc, msg.z, msg.u, msg.v, now);
-          spawnRipple(msg.id, msg.z, msg.u, msg.v);
+          if (reducedRef.current) return;
+          // let the place itself answer: a tap on the wall stirs the leaves at that spot (dappled.tsx listens,
+          // and cancels the event when it does); anywhere else, or with the leaves at rest, a ring
+          const tap = new CustomEvent("visitor-tap", { cancelable: true, detail: { z: msg.z, u: msg.u, v: msg.v } });
+          if (window.dispatchEvent(tap)) spawnRipple(msg.id, msg.z, msg.u, msg.v);
           return;
         }
 
@@ -457,9 +494,7 @@ export function LivePresence() {
       ws.addEventListener("close", () => {
         if (wsRef.current === ws) wsRef.current = null;
         if (dead) return;
-        peersRef.current.clear();
-        domRefs.current.clear();
-        syncPeerList();
+        for (const pid of peersRef.current.keys()) removePeer(pid);
         scheduleReconnect();
       });
 
@@ -574,6 +609,8 @@ export function LivePresence() {
         onAway();
         window.cancelAnimationFrame(rafRef.current);
         rafRef.current = 0;
+        // the loop stops here, so anyone caught mid-fade goes now instead of waiting half-faded
+        for (const peer of peersRef.current.values()) if (peer.leaving) removePeer(peer.id);
       } else {
         refreshRects();
         if (!wsRef.current || wsRef.current.readyState === WebSocket.CLOSED) {
@@ -654,7 +691,7 @@ export function LivePresence() {
             style={{ opacity: 0, transform: "translate3d(-999px, -999px, 0)" }}
           >
             {/* the macOS arrow in this visitor's colour, white rim, soft shadow; its tip sits exactly on the point */}
-            <div className="origin-top-left">
+            <div className="origin-top-left transition-transform duration-200 ease-[cubic-bezier(0.22,1,0.36,1)]">
               <svg
                 width="18"
                 height="24.75"

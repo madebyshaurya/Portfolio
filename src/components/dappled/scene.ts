@@ -29,6 +29,7 @@
 // The light itself (colour, strength, exposure) comes from sky.ts.
 
 import type { PlaceWeather } from "@/lib/weather";
+import { createDayRun } from "./day-run";
 import { ATLAS_COLS, ATLAS_ROWS, buildCanopy, CANOPY, drawAtlas, SINUS_V, STRIDE, type Canopy } from "./canopy";
 import { CAR_TINT, CLEAR_SKY_WEATHER, GARDEN_GRADE, GLARE, GLASS, LAMP, lampPos, lightAt, MESOPIC, SCOTOPIC_TINT, TONES, WALL_AZ, weatherPlasterTint, type Light, type RGB, type SkyWeather, type Tone, type Vec3 } from "./sky";
 
@@ -62,6 +63,8 @@ export type Scene = {
   setWeather(weather: PlaceWeather, immediate?: boolean): void;
   /** human eye-focus clarity cursor in wall UV (0..1, ey=0 bottom, ey=1 top) */
   focus(ex: number, ey: number, active: boolean): void;
+  /** a hand held on the wall: the day runs while it is down, and eases back to now after */
+  hold(on: boolean): void;
   /** return canopy wind pose to the calm sketch pose for 1:1 replay registration */
   resetPose(): void;
   dispose(): void;
@@ -1521,7 +1524,8 @@ function finishScene(
   let cloudBreath = 0;
   let lastBreathNow = 0;
 
-  // ---- the light, recomputed twice a second (every frame when ?speed is up)
+  // ---- the light, recomputed twice a second (every frame when ?speed is up or the day is run by hand)
+  const dayRun = createDayRun(tone);
   let light: Light | null = null;
   let lightClock = -Infinity;
   let lightDirty = true;
@@ -1598,6 +1602,9 @@ function finishScene(
     const pc = smooth(0.22, 0.5, wx.cloudCover) * (1 - smooth(0.68, 0.92, wx.cloudCover));
     const snowCrisp = 1 - 0.28 * wx.snow;
     const breathSoft = 1 - 0.1 * pc * cloudBreath;
+    // while the day is run by hand the shadows slide a little on every frame:
+    // they blur over that much of their path, as in a long exposure (0 otherwise)
+    const smear = dayRun.smear;
 
     for (let i = 0; i < 4; i++) {
       const z = depths[i];
@@ -1607,6 +1614,7 @@ function finishScene(
         ? 1
         : (1 + (OV_SOFT[i] - 1) * ov * snowCrisp + 0.18 * pc + (i > 0 ? 0.35 : 0.15) * wx.fog) * breathSoft;
       let kk = z * tanR * wxSoft;
+      if (smear > 0) kk = Math.hypot(kk, (z * smear) / hMax);
       const long = kk * hMax;
       const cap = MARGIN * 0.9;
       fade[i] = Math.max(faint, long * held > cap ? Math.min(1, ((long * held) / cap - 1) * 0.8) : 0);
@@ -1651,7 +1659,8 @@ function finishScene(
     gl.uniform2fv(uLight.u_gMin, gMin);
     gl.uniform4fv(uLight.u_layerOn, layerOn);
     gl.uniform1f(uLight.u_key, L.key === "none" ? 0 : 1);
-    skyKernel(SKY_DOME + (AFTERGLOW - SKY_DOME) * L.afterglow);
+    const domeR = SKY_DOME + (AFTERGLOW - SKY_DOME) * L.afterglow;
+    skyKernel(smear > 0 ? Math.hypot(domeR, smear) : domeR);
     gl.uniform1f(uLight.u_dome, L.dome);
     gl.uniform1f(uLight.u_meter, L.meter);
     for (let i = 0; i < 4; i++) skyHide[i] = SKY_HIDE[i] + (SKY_HIDE_SHADE[i] - SKY_HIDE[i]) * L.shade;
@@ -1676,11 +1685,10 @@ function finishScene(
     gl.uniform2fv(uMote.u_proj, proj);
     if (wx.snow > 0.05) {
       const sm = 0.115 * smooth(0.05, 0.7, wx.snow);
-      if (lampKey) {
-        gl.uniform3f(uMote.u_mote, L.direct[0] * sm * 0.75, L.direct[1] * sm * 0.75, L.direct[2] * sm * 0.75);
-      } else {
-        gl.uniform3f(uMote.u_mote, 0.92 * sm, 0.96 * sm, 1.0 * sm);
-      }
+      // (blended by how far the lamp is on, so running the day past dusk never blinks the flakes)
+      const day = sm * (1 - L.lampOn);
+      const lamp = lampKey ? sm * 0.75 : 0;
+      gl.uniform3f(uMote.u_mote, 0.92 * day + L.direct[0] * lamp, 0.96 * day + L.direct[1] * lamp, day + L.direct[2] * lamp);
       gl.uniform1f(uMote.u_snow, wx.snow);
       moteOn = true;
     } else {
@@ -1765,7 +1773,8 @@ function finishScene(
       const toWall = Math.atan2(-x, D);
       const h = toWall + sgn * (-0.8 + 1.6 * smooth(0, 1, u));
       const led = R() < 0.5;
-      const lux = (led ? 6 : 4.5) * smooth(0, 0.12, u) * (1 - smooth(0.85, 1, u));
+      // (and in or out with the lamp, when the day is run past dusk or dawn with a car on the road)
+      const lux = (led ? 6 : 4.5) * smooth(0, 0.12, u) * (1 - smooth(0.85, 1, u)) * smooth(0.5, 1, L.lampOn);
       const tint = led ? CAR_TINT.led : CAR_TINT.halogen;
       const n = lum(tint);
       carPos[0] = x;
@@ -1991,7 +2000,11 @@ function finishScene(
       }
     }
     const c = opts.clock();
-    if (!light || Math.abs(c - lightClock) >= 500 || (light.lampOn > 0 && light.lampOn < 1)) {
+    if (dayRun.active) {
+      light = dayRun.step(dt, c, wxSky);
+      lightClock = c;
+      lightDirty = true;
+    } else if (!light || Math.abs(c - lightClock) >= 500 || (light.lampOn > 0 && light.lampOn < 1)) {
       light = lightAt(c, tone, wxSky);
       lightClock = c;
       lightDirty = true;
@@ -2076,6 +2089,7 @@ function finishScene(
     const now = performance.now();
     next = Math.max(next + 1000 / FPS, now);
     timer = window.setTimeout(tick, next - now);
+    if (pendingBox) fitCanvas();
     draw(now);
     if (!ready) {
       ready = true;
@@ -2092,6 +2106,22 @@ function finishScene(
       ready = true;
       opts.onReady();
     }
+  };
+
+  // sizing a canvas clears it to black, so while the loop runs the new size waits for the
+  // next tick and is drawn in the same breath; paused, it is drawn at once
+  let pendingBox: [number, number] | null = null;
+  const fitCanvas = () => {
+    if (!pendingBox) return;
+    const [cssW, cssH] = pendingBox;
+    pendingBox = null;
+    const k = Math.min(RES_SCALE, Math.sqrt(RES_PIXELS / (cssW * cssH)));
+    const w = Math.max(64, Math.round(cssW * k));
+    const h = Math.max(40, Math.round(cssH * k));
+    if (w === canvas.width && h === canvas.height && occW) return;
+    allocate(w, h);
+    dirty = true;
+    if (!running) renderStill();
   };
 
   const onLost = (e: Event) => {
@@ -2119,6 +2149,8 @@ function finishScene(
         lastDrawNow = 0;
         next = performance.now() - 1000 / FPS;
         tick();
+      } else if (pendingBox) {
+        fitCanvas();
       }
     },
     redraw() {
@@ -2126,13 +2158,8 @@ function finishScene(
     },
     resize(cssW, cssH) {
       if (lost || cssW < 2 || cssH < 2) return;
-      const k = Math.min(RES_SCALE, Math.sqrt(RES_PIXELS / (cssW * cssH)));
-      const w = Math.max(64, Math.round(cssW * k));
-      const h = Math.max(40, Math.round(cssH * k));
-      if (w === canvas.width && h === canvas.height && occW) return;
-      allocate(w, h);
-      dirty = true;
-      if (!running) renderStill();
+      pendingBox = [cssW, cssH];
+      if (!running) fitCanvas();
     },
     gust(nx, ny, vx, vy, radial = 0) {
       if (opts.still || lost || !running) return;
@@ -2193,6 +2220,10 @@ function finishScene(
       } else {
         eyeTargetOn = 0;
       }
+    },
+    hold(on) {
+      if (opts.still || lost || (on && !running)) return;
+      dayRun.hold(on);
     },
     resetPose() {
       windPhase = 4.0;

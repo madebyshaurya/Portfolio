@@ -22,6 +22,11 @@ type Phase = "idle" | "sketch" | "developing" | "developed";
 const DEVELOP_MS = 1350;
 const UNMOUNT_DELAY_MS = 1550;
 const RESIZE_DEBOUNCE_MS = 140;
+/** the longest the light waits for the drawing, counted only while someone can see it */
+const SKETCH_WAIT_MS = 2200;
+/** a press this long, moving no further than this (px), is a hold */
+const HOLD_MS = 350;
+const HOLD_SLOP = 8;
 
 const yieldTask = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
 
@@ -32,6 +37,9 @@ const yieldTask = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
  * and scene.ts (WebGL2 pinhole shadows); see the notes at the top of each.
  *
  * Fills its box; the page sets the size and the rounded corners.
+ *
+ * Press and hold the wall and the day runs (day-run.ts): the shadows swing
+ * round, the sun goes down, the lamp comes on; let go and it eases back to now.
  *
  * Preview another moment with URL params:
  *   ?at=2026-06-21T13:20-04:00   light it as at that instant (any Date.parse-able ISO time)
@@ -123,9 +131,10 @@ export function Dappled({ tone = "paper", className = "", children }: DappledPro
     const rawSpeed = params.get("speed");
     const parsedSpeed = rawSpeed === null ? 1 : Number(rawSpeed);
     const speed = Number.isFinite(parsedSpeed) ? parsedSpeed : 1;
-    const t0 = Number.isNaN(at) ? Date.now() : at;
-    const p0 = performance.now();
-    const clock = () => t0 + (performance.now() - p0) * speed;
+    // (elapsed time is read off the wall clock: performance.now() stops while a laptop sleeps)
+    const w0 = Date.now();
+    const t0 = Number.isNaN(at) ? w0 : at;
+    const clock = () => t0 + (Date.now() - w0) * speed;
     const ev = params.get("dpevent");
 
     const reduce = window.matchMedia("(prefers-reduced-motion: reduce)");
@@ -181,7 +190,7 @@ export function Dappled({ tone = "paper", className = "", children }: DappledPro
     const repaintEvery = speed === 1 ? 60_000 : 1_000;
     let lastPaint = 0;
     const paintFallback = () => {
-      lastPaint = performance.now();
+      lastPaint = Date.now();
       const sw = toSkyWeather(activeWx);
       const light = lightAt(clock(), tone, sw);
       const { lit, shade } = wallColours(light, tone, sw);
@@ -193,9 +202,14 @@ export function Dappled({ tone = "paper", className = "", children }: DappledPro
     };
     paintFallback();
 
-    if (!overrideWx) {
+    // asked for again whenever the wall comes back into sight; the shared
+    // fetcher answers from its last report for ten minutes
+    const loadWeather = () => {
+      if (overrideWx) return;
       void fetchLiveWeather().then((bundle) => {
-        if (disposed || !bundle?.hamilton) return;
+        if (disposed || !bundle?.hamilton || bundle.hamilton === activeWx) return;
+        // a failed request answers with a seasonal guess: a real report, even an old one, beats it
+        if (activeWx.live && !bundle.hamilton.live) return;
         activeWx = bundle.hamilton;
         root.dataset.weather = activeWx.kind;
         if (scene) {
@@ -203,15 +217,18 @@ export function Dappled({ tone = "paper", className = "", children }: DappledPro
         } else {
           pendingLiveWx = activeWx;
         }
+        // the first paint was instant; the weather drifts over it, like a cloud across the sun
+        if (!still) root.style.transition = "background-color 900ms cubic-bezier(0.32, 0, 0.25, 1)";
         if (!covered || still) paintFallback();
       });
-    }
+    };
+    loadWeather();
 
     let fallbackTimer = 0;
     const syncFallback = () => {
       const want = (!covered || still) && inView && !document.hidden;
       if (want && !fallbackTimer) {
-        if (performance.now() - lastPaint >= repaintEvery) paintFallback();
+        if (Date.now() - lastPaint >= repaintEvery) paintFallback();
         fallbackTimer = window.setInterval(paintFallback, repaintEvery);
       } else if (!want && fallbackTimer) {
         window.clearInterval(fallbackTimer);
@@ -219,11 +236,49 @@ export function Dappled({ tone = "paper", className = "", children }: DappledPro
       }
     };
 
+    // on a busy device the drawing can fall behind, so the light waits for it
+    // only so long; time spent off screen or in a hidden tab doesn't count
+    let sketchShown = false;
+    let waitLeft = SKETCH_WAIT_MS;
+    let waitSince = 0;
+    let waitTimer = 0;
+    const syncWait = () => {
+      const want = sketchShown && !gates.sketchReady && inView && !document.hidden;
+      if (want && !waitTimer) {
+        waitSince = performance.now();
+        waitTimer = window.setTimeout(handleSketchReady, waitLeft);
+      } else if (!want && waitTimer) {
+        window.clearTimeout(waitTimer);
+        waitTimer = 0;
+        waitLeft -= performance.now() - waitSince;
+      }
+    };
+
+    // a press held on the wall runs the day; anything that ends the press ends it
+    let holdTimer = 0;
+    let holding = false;
+    const startHold = () => {
+      holdTimer = 0;
+      // (not while the light is still developing over the drawing: its shadows match the pencil's)
+      if (!scene || !inView || gates.phase !== "developed") return;
+      holding = true;
+      scene.hold(true);
+    };
+    const endHold = () => {
+      window.clearTimeout(holdTimer);
+      holdTimer = 0;
+      if (!holding) return;
+      holding = false;
+      scene?.hold(false);
+    };
+
     const sync = () => {
       // keep the 24 fps loop paused while the canvas is still hidden behind the sketch
       const runScene = inView && !document.hidden && (gates.developing || still);
+      if (!runScene) endHold();
       scene?.setRunning(runScene);
       syncFallback();
+      syncWait();
     };
     gates.sync = sync;
 
@@ -257,6 +312,8 @@ export function Dappled({ tone = "paper", className = "", children }: DappledPro
       if (!built || disposed || myBuild !== sketchBuildId) return;
       if (instant) setSketchInstant(true);
       setSketchData(built);
+      sketchShown = true;
+      syncWait();
       setPhase((p) => {
         const next = p === "idle" ? "sketch" : p;
         gates.phase = next;
@@ -306,6 +363,8 @@ export function Dappled({ tone = "paper", className = "", children }: DappledPro
       }
       scene = made;
       size();
+      // the scene hides its canvas when the context is lost; with no develop to fade it back in, show it here
+      if (still) canvas.style.opacity = "1";
       if (pendingLiveWx) {
         const live = pendingLiveWx;
         pendingLiveWx = null;
@@ -315,9 +374,12 @@ export function Dappled({ tone = "paper", className = "", children }: DappledPro
     };
 
     const onRestored = () => {
+      // the new scene starts from the calm default, so give it the live report again
+      if (activeWx !== initialWx) pendingLiveWx = activeWx;
       void startWebGL();
     };
     const onLost = () => {
+      endHold();
       window.clearTimeout(gates.unmountTimer);
       covered = false;
       gates.firstFrame = false;
@@ -397,16 +459,18 @@ export function Dappled({ tone = "paper", className = "", children }: DappledPro
     // window while the story is read isn't worth a WebGL or sketch loop
     const seen = new IntersectionObserver(
       ([e]) => {
+        const was = inView;
         inView = !!e?.isIntersecting && e.intersectionRatio >= SEEN_RATIO;
         setSketchActive(inView);
         sync();
+        if (inView && !was) loadWeather();
       },
       { threshold: [0, SEEN_RATIO] },
     );
     seen.observe(root);
 
-    // tactile pointer breeze + human eye-focus optical clarity on hover + quiet double-click
-    // sketch replay; disabled under prefers-reduced-motion; caches box rect so pointermove
+    // tactile pointer breeze + human eye-focus optical clarity on hover + press and hold to
+    // run the day; disabled under prefers-reduced-motion; caches box rect so pointermove
     // never forces layout and pointerleave returns to 0 idle work
     let boxRect: DOMRect | null = null;
     let lastPx = 0;
@@ -414,8 +478,15 @@ export function Dappled({ tone = "paper", className = "", children }: DappledPro
     let lastPt = 0;
     let lastEx = 0.5;
     let lastEy = 0.5;
+    let downX = 0;
+    let downY = 0;
+    let touched = false;
     const refreshBoxRect = () => {
       boxRect = root.getBoundingClientRect();
+    };
+    // the cached box is where the wall was in the window: measure again after a scroll
+    const onScroll = () => {
+      boxRect = null;
     };
     const updateEyeFocus = (e: PointerEvent, active: boolean) => {
       if (still || e.pointerType === "touch" || !scene || !inView || !gates.developing) return;
@@ -439,6 +510,7 @@ export function Dappled({ tone = "paper", className = "", children }: DappledPro
       updateEyeFocus(e, true);
     };
     const onPointerMove = (e: PointerEvent) => {
+      if (holdTimer && Math.hypot(e.clientX - downX, e.clientY - downY) > HOLD_SLOP) endHold();
       if (still || !scene || !inView || !gates.developing) return;
       updateEyeFocus(e, true);
       if (!boxRect || boxRect.width < 2 || boxRect.height < 2) refreshBoxRect();
@@ -461,11 +533,13 @@ export function Dappled({ tone = "paper", className = "", children }: DappledPro
       if (Math.hypot(vx, vy) > 0.03) scene.gust(nx, ny, vx, vy);
     };
     const onPointerLeave = () => {
+      endHold();
       scene?.focus(lastEx, lastEy, false);
     };
     const onPointerDown = (e: PointerEvent) => {
-      if (still || !scene || !inView || !gates.developing) return;
-      if ((e.target as HTMLElement | null)?.closest("button,a,[role='note']")) return;
+      const onControl = !!(e.target as HTMLElement | null)?.closest("button,a,[role='note']");
+      touched = e.pointerType !== "mouse" && !onControl;
+      if (still || !scene || !inView || !gates.developing || onControl) return;
       refreshBoxRect();
       const rect = boxRect!;
       if (rect.width < 2 || rect.height < 2) return;
@@ -475,6 +549,25 @@ export function Dappled({ tone = "paper", className = "", children }: DappledPro
       lastPy = e.clientY;
       lastPt = performance.now();
       scene.gust(nx, ny, 0, 0, 0.72);
+      // (on a Mac, ctrl and click is the right button)
+      if (!e.isPrimary || e.button !== 0 || e.ctrlKey) return;
+      endHold();
+      downX = e.clientX;
+      downY = e.clientY;
+      holdTimer = window.setTimeout(startHold, HOLD_MS);
+    };
+    // a long press on the wall is the hold, so no menu comes with it; a right click keeps its own
+    const onContextMenu = (e: Event) => {
+      if (touched) e.preventDefault();
+      else endHold();
+    };
+    // another visitor's tap, passed on by the live cursors: the leaves stir at
+    // that spot, a little softer than for your own (and says so, or a ring is drawn there instead)
+    const onVisitorTap = (e: Event) => {
+      const { z, u, v } = (e as CustomEvent<{ z: 0 | 1 | 2; u: number; v: number }>).detail;
+      if (z !== 0 || !scene || !inView || !gates.developing) return;
+      e.preventDefault();
+      scene.gust(clamp01(u) - 0.5, clamp01(v) - 0.5, 0, 0, 0.5);
     };
     if (!still) {
       root.addEventListener("pointerenter", onPointerEnter, { passive: true });
@@ -482,6 +575,11 @@ export function Dappled({ tone = "paper", className = "", children }: DappledPro
       root.addEventListener("pointerleave", onPointerLeave, { passive: true });
       root.addEventListener("pointercancel", onPointerLeave, { passive: true });
       root.addEventListener("pointerdown", onPointerDown, { passive: true });
+      root.addEventListener("pointerup", endHold, { passive: true });
+      root.addEventListener("contextmenu", onContextMenu);
+      window.addEventListener("blur", endHold);
+      window.addEventListener("scroll", onScroll, { passive: true });
+      window.addEventListener("visitor-tap", onVisitorTap);
     }
 
     const resized = new ResizeObserver(([e]) => {
@@ -505,23 +603,34 @@ export function Dappled({ tone = "paper", className = "", children }: DappledPro
       }
     });
     resized.observe(root);
-    document.addEventListener("visibilitychange", sync);
+    const onVisibility = () => {
+      sync();
+      if (inView && !document.hidden) loadWeather();
+    };
+    document.addEventListener("visibilitychange", onVisibility);
 
     return () => {
       disposed = true;
       window.clearInterval(fallbackTimer);
       window.clearTimeout(resizeTimer);
+      window.clearTimeout(waitTimer);
+      window.clearTimeout(holdTimer);
       window.clearTimeout(gates.unmountTimer);
       near.disconnect();
       seen.disconnect();
       resized.disconnect();
-      document.removeEventListener("visibilitychange", sync);
+      document.removeEventListener("visibilitychange", onVisibility);
       if (!still) {
         root.removeEventListener("pointerenter", onPointerEnter);
         root.removeEventListener("pointermove", onPointerMove);
         root.removeEventListener("pointerleave", onPointerLeave);
         root.removeEventListener("pointercancel", onPointerLeave);
         root.removeEventListener("pointerdown", onPointerDown);
+        root.removeEventListener("pointerup", endHold);
+        root.removeEventListener("contextmenu", onContextMenu);
+        window.removeEventListener("blur", endHold);
+        window.removeEventListener("scroll", onScroll);
+        window.removeEventListener("visitor-tap", onVisitorTap);
       }
       canvas.removeEventListener("webglcontextrestored", onRestored);
       canvas.removeEventListener("webglcontextlost", onLost);
@@ -532,7 +641,7 @@ export function Dappled({ tone = "paper", className = "", children }: DappledPro
       }
       scene = null;
     };
-  }, [tone, tryDevelop]);
+  }, [tone, tryDevelop, handleSketchReady]);
 
   const showCanvas = phase === "developing" || phase === "developed";
   const showSketch = sketchData !== null && (phase === "sketch" || phase === "developing");
@@ -544,7 +653,8 @@ export function Dappled({ tone = "paper", className = "", children }: DappledPro
       data-phase={phase}
       // the inline script below sets --dp-lit/--dp-shade before hydration
       suppressHydrationWarning
-      className={`relative isolate cursor-default overflow-hidden ${className}`}
+      // (nothing to select here, and a held finger shouldn't start selecting the page around it)
+      className={`relative isolate cursor-default select-none overflow-hidden [-webkit-touch-callout:none] ${className}`}
       style={ROOT_STYLE[tone]}
     >
       <noscript>
