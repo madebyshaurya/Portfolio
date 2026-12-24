@@ -38,6 +38,8 @@ type Size = { w: number; h: number };
 
 const DEVELOP_MS = 1450;
 const UNMOUNT_DELAY_MS = 1650;
+/** how often the weather is asked for again while the scene stays in view */
+const WEATHER_EVERY_MS = 10 * 60 * 1000;
 /** the share of the picture that has to show before it runs */
 const SEEN_RATIO = 0.18;
 
@@ -60,7 +62,10 @@ export function GoldenGate({ look = "paint", className = "" }: GoldenGateProps) 
   const [sketchInstant, setSketchInstant] = useState(false);
   const [lookNow, setLookNow] = useState(look);
   const [visitSeed] = useState(() => (typeof window === "undefined" ? 1937 : freshSeed()));
-  const [sfWeather, setSfWeather] = useState<PlaceWeather>(() => fallbackWeather("sf"));
+  // what the badge may state: undefined until the first answer is in, null when there is no report. (Never
+  // the seasonal guess: nobody measured it, and it follows the date, so a page built in December hydrated
+  // with different numbers in January and React threw the whole page away)
+  const [sfWeather, setSfWeather] = useState<PlaceWeather | null | undefined>(undefined);
   const [badgeClock, setBadgeClock] = useState<{ clock: Clock; origin: number }>(() => ({
     clock: { at: 0, speed: 1 },
     origin: 0,
@@ -115,7 +120,7 @@ export function GoldenGate({ look = "paint", className = "" }: GoldenGateProps) 
     let scheduled = false;
     let startedSketch = false;
     let onScreen = false;
-    let weatherRequested = false;
+    let weatherTimer = 0;
     const reduce = window.matchMedia("(prefers-reduced-motion: reduce)");
     gates.reduced = reduce.matches;
 
@@ -125,14 +130,14 @@ export function GoldenGate({ look = "paint", className = "" }: GoldenGateProps) 
       ? { weather: override, fromFallback: false }
       : { weather: fallbackWeather("sf"), fromFallback: true };
 
+    // (asked on every approach and return: the fetcher answers from its own copy for ten minutes)
     const requestLiveWeather = () => {
-      if (weatherRequested || override || dead) return;
-      weatherRequested = true;
-      void fetchLiveWeather().then((bundle) => {
-        if (dead || !bundle?.sf) return;
-        latestWx = { weather: bundle.sf, fromFallback: !bundle.sf.live };
-        setSfWeather(bundle.sf);
-        r?.setWeather(bundle.sf, !bundle.sf.live, false);
+      if (override || dead) return;
+      void fetchLiveWeather().then(({ sf }) => {
+        if (dead || sf === latestWx.weather) return;
+        latestWx = { weather: sf, fromFallback: !sf.live };
+        setSfWeather(sf.live ? sf : null);
+        r?.setWeather(sf, !sf.live, false);
       });
     };
 
@@ -157,15 +162,20 @@ export function GoldenGate({ look = "paint", className = "" }: GoldenGateProps) 
     };
 
     const sync = () => {
+      const showing = onScreen && !document.hidden;
       gates.reduced = reduce.matches;
       r?.setStill(reduce.matches);
-      r?.setRunning(onScreen && !document.hidden);
+      r?.setRunning(showing);
+      window.clearInterval(weatherTimer);
+      if (showing) {
+        requestLiveWeather();
+        weatherTimer = window.setInterval(requestLiveWeather, WEATHER_EVERY_MS);
+      }
     };
 
     const load = async () => {
       if (loading || dead) return;
       loading = true;
-      requestLiveWeather();
       try {
         const [{ readClock }, { createRenderer }] = await Promise.all([
           import("./scene3d/clock"),
@@ -173,7 +183,7 @@ export function GoldenGate({ look = "paint", className = "" }: GoldenGateProps) 
         ]);
         if (dead) return;
         const clock = readClock();
-        const origin = performance.now();
+        const origin = Date.now();
         setBadgeClock({ clock, origin });
         if (override) setSfWeather(override);
         const asked = new URLSearchParams(location.search).get("look");
@@ -210,7 +220,6 @@ export function GoldenGate({ look = "paint", className = "" }: GoldenGateProps) 
     const scheduleLoad = (immediate: boolean) => {
       if (scheduled) return;
       scheduled = true;
-      requestLiveWeather();
       if (immediate) {
         void load();
       } else if ("requestIdleCallback" in window) {
@@ -247,6 +256,7 @@ export function GoldenGate({ look = "paint", className = "" }: GoldenGateProps) 
       (es) => {
         if (es.some((e) => e.isIntersecting)) {
           startSketch();
+          requestLiveWeather();
           scheduleLoad(onScreen);
         }
       },
@@ -324,6 +334,7 @@ export function GoldenGate({ look = "paint", className = "" }: GoldenGateProps) 
     return () => {
       dead = true;
       window.clearTimeout(gates.unmountTimer);
+      window.clearInterval(weatherTimer);
       near.disconnect();
       seen.disconnect();
       ro.disconnect();
@@ -373,9 +384,10 @@ export function GoldenGate({ look = "paint", className = "" }: GoldenGateProps) 
           imageRendering: lookNow === "pixel" ? "pixelated" : "auto",
         }}
       />
+      {/* (it waits for the first answer, so it fades in at its own width instead of widening afterwards) */}
       <SfBadge
-        weather={sfWeather}
-        visible={showCanvas}
+        weather={sfWeather ?? null}
+        visible={showCanvas && sfWeather !== undefined}
         active={sketchActive}
         clock={badgeClock.clock}
         clockOrigin={badgeClock.origin}

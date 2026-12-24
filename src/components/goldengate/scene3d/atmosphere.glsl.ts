@@ -285,16 +285,19 @@ vec3 ggSkyClear(vec3 dir) {
 // A cloud's underside at night over San Francisco: lit from below by the city's sodium and warm LED, dark
 // away from it and overhead, brightest low over the city (bearing ~135). The day model leaves a neutral mid
 // grey there, which read as a daytime overcast. L: what the day model gives; keeps the hue-free part's
-// luminance, re-lit. Used by the overcast sky, the dome's cloud slab and the wet ceiling
-vec3 ggNightCloud(vec3 L, vec3 dir) {
+// luminance, re-lit by the tint. Used by the overcast sky, the dome's cloud slab (with its own tint for loose
+// cumulus) and the wet ceiling
+vec3 ggNightCloud(vec3 L, vec3 dir, vec3 tint) {
   float n = smoothstep(0.3, 1.0, uNight);
   if (n <= 0.0) return L;
   float l = dot(L, vec3(0.2126, 0.7152, 0.0722));
   float az = cos(atan(dir.x, -dir.z) - 2.36);
   float e = max(dir.y, 0.0);
   float city = (0.4 + 0.6 * smoothstep(-0.3, 0.9, az)) * (0.5 + 0.65 * exp(-e * 8.0));
-  return mix(L, l * vec3(1.6, 0.95, 0.48) * city * 0.7, n);
+  return mix(L, l * tint * city, n);
 }
+const vec3 GG_NIGHT_DECK = vec3(1.12, 0.665, 0.336);
+vec3 ggNightCloud(vec3 L, vec3 dir) { return ggNightCloud(L, dir, GG_NIGHT_DECK); }
 // The overcast's underside toward dir, as a phone renders it. By day it exposes for the land and water, so
 // a deck goes a bright, pale grey (ref/24's sky ~182/255, ref/20's ~151; at the deck's own mean radiance,
 // which the meter and the land's light assume, it read as a dim grey filter at ~120), a little brighter low

@@ -1,7 +1,12 @@
 import { NextResponse } from "next/server";
-import { buildPlaceWeather, fallbackWeather, type LiveWeatherBundle } from "@/lib/weather";
+import { buildPlaceWeather, type LiveWeatherBundle } from "@/lib/weather";
 
-export const revalidate = 600;
+// Runs for each request, with the CDN as its only cache. As a revalidated static route it
+// answered the first visitor after a quiet spell with the last visit's report, days old.
+export const dynamic = "force-dynamic";
+
+/** 10 minutes fresh, then at most 20 more while the CDN asks again: never a report over half an hour old */
+const CDN_CACHE = "public, max-age=0, s-maxage=600, stale-while-revalidate=1200, stale-if-error=1200";
 
 type OpenMeteoPlace = {
   current?: {
@@ -55,7 +60,7 @@ function currentVisibilityMeters(entry: OpenMeteoPlace): number {
 function parseEntry(entry: OpenMeteoPlace | undefined, place: "sf" | "hamilton") {
   const c = entry?.current;
   if (!entry || !c || typeof c.temperature_2m !== "number") {
-    return fallbackWeather(place);
+    throw new Error(`open-meteo: no report for ${place}`);
   }
   return buildPlaceWeather({
     code: c.weather_code ?? 0,
@@ -76,14 +81,8 @@ function parseEntry(entry: OpenMeteoPlace | undefined, place: "sf" | "hamilton")
 }
 
 export async function GET() {
-  const headers = {
-    "Cache-Control": "public, s-maxage=600, stale-while-revalidate=1800",
-  };
   try {
-    const res = await fetch(OPEN_METEO_URL, {
-      next: { revalidate: 600 },
-      signal: AbortSignal.timeout(4500),
-    });
+    const res = await fetch(OPEN_METEO_URL, { cache: "no-store", signal: AbortSignal.timeout(4500) });
     if (!res.ok) throw new Error(`open-meteo ${res.status}`);
     const raw = (await res.json()) as OpenMeteoPlace[];
     const bundle: LiveWeatherBundle = {
@@ -91,13 +90,9 @@ export async function GET() {
       hamilton: parseEntry(raw[1], "hamilton"),
       fetchedAt: Date.now(),
     };
-    return NextResponse.json(bundle, { headers });
+    return NextResponse.json(bundle, { headers: { "Cache-Control": CDN_CACHE } });
   } catch {
-    const bundle: LiveWeatherBundle = {
-      sf: fallbackWeather("sf"),
-      hamilton: fallbackWeather("hamilton"),
-      fetchedAt: Date.now(),
-    };
-    return NextResponse.json(bundle, { headers });
+    // no numbers rather than made-up ones, and nothing for a cache to keep: the next request tries again
+    return NextResponse.json({ error: "weather unavailable" }, { status: 503, headers: { "Cache-Control": "no-store" } });
   }
 }

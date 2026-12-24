@@ -486,6 +486,16 @@ varying vec3 vDir;
 
 float hg(float c, float g) { return (1.0 - g * g) / (4.0 * GG_PI * pow(1.0 + g * g - 2.0 * g * c, 1.5)); }
 
+// Loose cumulus only (cu, 0..1): each number gives way to the deck's own as the cover closes, so an overcast
+// is untouched. A photographed cumulus has no outline: its rim is thin and the sky shows through it
+const float CU_SIG = 0.012;                         // 1/m, how solid it looks (its light keeps SIG)
+const vec2 CU_TOP = vec2(0.10, 0.45);               // how deep the domed top thins out: base, per column height
+const float CU_RIM = 0.6;                           // the column height at which it is fully there in plan
+const float CU_STOP = 0.06;                         // the sky left showing through where the march may stop
+const float CU_BASE = 0.2;                          // how softly the flat base firms up (a deck: 0.04)
+const float CU_LEAN = 850.0;                        // m the tops lean downwind: upright, the columns had square sides
+const vec3 CU_NIGHT = vec3(1.19, 0.95, 0.78);       // by night a little lighter than the navy, hardly warm
+
 // The slab's columns from the shared noise tile: how far up the slab (0..1) the cloud standing at xz
 // reaches; 0 is clear air. Coverage (g, ~9 km tile) gates where cloud is; Perlin-Worley (b, ~2.6 km) gives
 // the cauliflower domes; a little fine fbm (a) roughens the rims only (strong, it read as crinkled paper).
@@ -495,12 +505,15 @@ float ggCloudCol(vec2 xz, float t) {
   float cov = uClouds.x;
   vec2 uv = xz / 9000.0 + uCloudWind.z;
   float c = ggNT(uv, ggLod(t, 35.0)).g;
-  float pw = ggNT(xz / 2600.0 + uCloudWind.z * 1.7, ggLod(t, 10.0)).b;
   float th = mix(0.78, 0.18, cov);
   float base = (c - th) / max(1.0 - th, 0.05);
-  float n = base * 1.6 + (pw - 0.55) * (0.9 - 0.5 * cov);
-  float fine = ggNT(xz / 1100.0 - uCloudWind.z, ggLod(t, 4.3)).a;
-  n -= (fine - 0.45) * 0.22 * (1.0 - smoothstep(0.1, 0.5, n));
+  // (the smaller noises are read only where they can matter: b adds at most 0.45 x its weight and a at most
+  // 0.1, so most of the blue is settled by the first read; and a does nothing past n = 0.5)
+  float n = base * 1.6, wb = 0.9 - 0.5 * cov;
+  if (n + 0.45 * wb < -0.1) return 0.0;
+  n += (ggNT(xz / 2600.0 + uCloudWind.z * 1.7, ggLod(t, 10.0)).b - 0.55) * wb;
+  if (n < -0.1) return 0.0;
+  if (n < 0.5) n -= (ggNT(xz / 1100.0 - uCloudWind.z, ggLod(t, 4.3)).a - 0.45) * 0.22 * (1.0 - smoothstep(0.1, 0.5, n));
   return clamp(n * (1.2 + 0.6 * cov), 0.0, 1.0) * smoothstep(0.1, 0.2, cov);
 }
 // int_0^x clamp(s, 0, 1) ds
@@ -516,12 +529,12 @@ float ggRampMean(float x0, float x1) {
 // along the step and the ramps are integrated exactly, so the result is continuous from pixel to pixel: no
 // bisection edges, no jitter grain, and no stacked slices (one column sample per step drew each step's
 // height range as a flat pancake: contour lines, wood grain on a deck). Thin columns (a cloud's rim in
-// plan) stay translucent.
-float ggColDens(float h0, float h1, float c0, float c1) {
+// plan) stay translucent, loose cumulus (cu) the most.
+float ggColDens(float h0, float h1, float c0, float c1, float cu) {
   float col = 0.5 * (c0 + c1);
-  float e0 = 0.04, e1 = 0.03 + 0.22 * col;
+  float e0 = mix(0.04, CU_BASE, cu), e1 = mix(0.03 + 0.22 * col, CU_TOP.x + CU_TOP.y * col, cu);
   float m = ggRampMean(h0 / e0, h1 / e0) + ggRampMean((c0 - h0) / e1, (c1 - h1) / e1) - 1.0;
-  return max(m, 0.0) * smoothstep(0.02, 0.3, col);
+  return max(m, 0.0) * smoothstep(0.02, mix(0.3, CU_RIM, cu), col);
 }
 // A full overcast seen from below: no columns to march (a deck has no gaps onto the sky). One even, bright
 // grey (ggDeckRad: a phone exposes the land, so the deck goes pale, as in ref/20 and ref/24), darker under a
@@ -573,6 +586,9 @@ vec4 ggCloudSlab(vec3 dir, float cs) {
   // a full overcast (cloudy, rain, a storm): the even deck, no march
   float deckA = smoothstep(0.86, 0.98, deckK);
   if (deckA >= 1.0) return ggDeckSlab(dir, b, drift);
+  float cu = 1.0 - deckK;
+  float sigSeen = mix(SIG, CU_SIG, cu);
+  vec2 lean = uCloudWind.xy * (cu * CU_LEAN / max(length(uCloudWind.xy), 4.0));
   float tB = max((b - uEye.y) / yd, 0.0);
   vec2 mq = uEye.xz + dir.xz * tB - drift;
   float mott = deckK > 0.0 ? ggNT(mq / 14000.0 + 0.61, ggLod(tB * an, 55.0)).g * 0.6 + ggNT(mq / 4200.0 + 0.27, ggLod(tB * an, 16.0)).b * 0.4 : 0.48;
@@ -580,8 +596,9 @@ vec4 ggCloudSlab(vec3 dir, float cs) {
   // (and in a deck a column's sunny flank is shaded by its neighbours: no white flakes in the gaps)
   float sunK = (1.0 - 0.85 * uOvercast) * (1.0 - 0.6 * uClouds.w) * (1.0 - 0.85 * deckK);
   // the shade of a cumulus base: a neutral grey with only a little of the sky's blue
-  // (at night the deck is lit from below by the city: dark, warm, brightest over San Francisco)
-  vec3 ambN = ggNightCloud(mix(vec3(dot(uCloudAmb, vec3(0.2126, 0.7152, 0.0722))), uCloudAmb, 0.3), dir);
+  // (at night the deck is lit from below by the city: dark, warm, brightest over San Francisco. Loose clouds
+  // in that light, no brighter than the sky behind them, read as brown stains: theirs is paler)
+  vec3 ambN = ggNightCloud(mix(vec3(dot(uCloudAmb, vec3(0.2126, 0.7152, 0.0722))), uCloudAmb, 0.3), dir, mix(GG_NIGHT_DECK, CU_NIGHT, cu));
   vec3 Lc = vec3(0.0);
   float Tc = 1.0;
   // the steps sit at fixed heights, so a cloud's outline was the union of 16 level slices (stair-stepped,
@@ -601,9 +618,9 @@ vec4 ggCloudSlab(vec3 dir, float cs) {
     // (above every column or under the base: nothing to fetch)
     if (min(h0, h1) > 1.0 || max(h0, h1) < 0.0) { cA = -1.0; continue; }
     float t0 = tIn + float(i) * dt, t1 = t0 + dt;
-    if (cA < 0.0) cA = ggCloudCol(uEye.xz + dir.xz * t0 - drift, t0 * an);
-    float cB = ggCloudCol(uEye.xz + dir.xz * t1 - drift, t1 * an);
-    float dens = ggColDens(h0, h1, cA, cB);
+    if (cA < 0.0) cA = ggCloudCol(uEye.xz + dir.xz * t0 - drift - lean * clamp(h0, 0.0, 1.0), t0 * an);
+    float cB = ggCloudCol(uEye.xz + dir.xz * t1 - drift - lean * clamp(h1, 0.0, 1.0), t1 * an);
+    float dens = ggColDens(h0, h1, cA, cB, cu);
     float g0 = cA - h0, g1 = cB - h1;
     cA = cB;
     if (dens < 1e-3) continue;
@@ -625,10 +642,11 @@ vec4 ggCloudSlab(vec3 dir, float cs) {
     vec3 amb = ambN * mix(mix(0.55, 1.12 - 0.5 * uClouds.w, hRel), 0.5 + 0.15 * hRel, deckK) * (1.0 - 0.45 * uClouds.w * (1.0 - hRel)) * mottK;
     // sunlit tops near white (a cumulus top facing the sun outshines a level white surface)
     vec3 lit = uCloudLit * phase * 1.8 * sunT * powder * sunK + amb;
-    float a = 1.0 - exp(-SIG * dens * dt);
+    float a = 1.0 - exp(-sigSeen * dens * dt);
     Lc += Tc * a * lit;
     Tc *= 1.0 - a;
-    if (Tc < 0.02) break;
+    // (thin cumulus take longer to get here, so they may stop with a little more sky left)
+    if (Tc < mix(0.02, CU_STOP, cu)) break;
   }
   // a deck has no holes onto bright sky: where the heightfield leaves a gap at high cover, the layer
   // above it fills in at the deck's own shade

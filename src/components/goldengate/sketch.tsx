@@ -337,7 +337,8 @@ export function GoldenGateSketch({
         stop = null;
         return false;
       }
-      const dt = lastNow ? Math.min(64, Math.max(0, now - lastNow)) : 0;
+      // slow frames keep up with real time; only a true stall (over a quarter second) is dropped, not drawn at once
+      const dt = lastNow ? Math.min(250, Math.max(0, now - lastNow)) : 0;
       lastNow = now;
       elapsed += dt;
       const frac = clamp01(elapsed / totalDur);

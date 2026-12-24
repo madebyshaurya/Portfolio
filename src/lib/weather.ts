@@ -170,7 +170,11 @@ export function buildPlaceWeather(input: {
   };
 }
 
-/** Graceful seasonal fallback if Open-Meteo is unreachable */
+/**
+ * A calm guess for the season, to light the scenes by until (or without) a live
+ * report. Never shown as a reading. It follows the date, so a static page and a
+ * browser can disagree on it: keep it out of anything rendered on the server.
+ */
 export function fallbackWeather(place: "sf" | "hamilton", ms = Date.now()): PlaceWeather {
   const month = new Date(ms).getUTCMonth(); // 0..11
   const summer = Math.cos(((month - 6.5) / 12) * 2 * Math.PI) * 0.5 + 0.5;
@@ -271,39 +275,45 @@ export const formatHamiltonTime = (ms: number) => formatTimeInZone(ms, "America/
 // Single-flight client fetcher (one network request shared by every component)
 
 let inflight: Promise<LiveWeatherBundle> | null = null;
+/** the last live report. A failure is never kept, so the next call asks again */
 let cached: LiveWeatherBundle | null = null;
 const CLIENT_TTL_MS = 10 * 60 * 1000;
+/** past this a report no longer describes now and is not called live (the CDN drops one at 30 minutes: api/weather) */
+const LIVE_MAX_AGE_MS = 40 * 60 * 1000;
+/** a little longer than the route gives Open-Meteo, so a hung connection still gets an answer */
+const CLIENT_TIMEOUT_MS = 8000;
 
+const isCurrent = (b: LiveWeatherBundle) => Date.now() - b.fetchedAt < LIVE_MAX_AGE_MS;
+
+const seasonalBundle = (): LiveWeatherBundle => ({
+  sf: fallbackWeather("sf"),
+  hamilton: fallbackWeather("hamilton"),
+  fetchedAt: Date.now(),
+});
+
+/** Always answers: a report from the last 40 minutes, or the season's guess with `live: false` */
 export function fetchLiveWeather(): Promise<LiveWeatherBundle> {
-  if (typeof window === "undefined") {
-    return Promise.resolve({
-      sf: fallbackWeather("sf"),
-      hamilton: fallbackWeather("hamilton"),
-      fetchedAt: Date.now(),
-    });
-  }
+  if (typeof window === "undefined") return Promise.resolve(seasonalBundle());
   if (cached && Date.now() - cached.fetchedAt < CLIENT_TTL_MS) {
     return Promise.resolve(cached);
   }
   if (inflight) return inflight;
 
-  inflight = fetch("/api/weather", { cache: "default" })
+  // (no-store: `cached` is the browser's copy, and its HTTP cache could hand back an older one)
+  inflight = fetch("/api/weather", { cache: "no-store", signal: AbortSignal.timeout(CLIENT_TIMEOUT_MS) })
     .then(async (res) => {
       if (!res.ok) throw new Error(`weather ${res.status}`);
       const data = (await res.json()) as LiveWeatherBundle;
       if (!data?.sf || !data?.hamilton) throw new Error("malformed weather");
-      cached = data;
-      return data;
+      // timed on this browser's clock from here on (the server's stamp, read by a clock that is off, looked
+      // hours old or not yet written); the CDN says how long it has held its copy
+      const heldMs = (Number(res.headers.get("age")) || 0) * 1000;
+      const report = { ...data, fetchedAt: Date.now() - heldMs };
+      if (!isCurrent(report)) throw new Error("stale weather");
+      cached = report;
+      return report;
     })
-    .catch(() => {
-      const fb: LiveWeatherBundle = {
-        sf: fallbackWeather("sf"),
-        hamilton: fallbackWeather("hamilton"),
-        fetchedAt: Date.now(),
-      };
-      cached = fb;
-      return fb;
-    })
+    .catch(() => (cached && isCurrent(cached) ? cached : seasonalBundle()))
     .finally(() => {
       inflight = null;
     });

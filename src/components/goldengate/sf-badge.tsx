@@ -1,19 +1,20 @@
 "use client";
 
-import { useEffect, useId, useRef, useState } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { formatSfTime, type PlaceWeather, type WeatherKind } from "@/lib/weather";
 import { sunPosition } from "./astro";
 import type { Clock } from "./scene3d/clock";
 
 export type SfBadgeProps = {
-  weather: PlaceWeather;
+  /** a live report, or a ?wx= preview. Null when there is none: then the badge only tells the time */
+  weather: PlaceWeather | null;
   /** true once the live photograph begins developing over the pencil sketch */
   visible: boolean;
   /** true while the scene is in the viewport (pauses clock ticker & closes popover off-screen) */
   active: boolean;
   /** synchronized with the WebGL scene clock (?at= and ?speed=) */
   clock: Clock;
-  /** performance.now() anchor paired with clock.at */
+  /** Date.now() anchor paired with clock.at */
   clockOrigin: number;
   /** incremented when scrolled off-screen or replaying sketch to reset pinned popover */
   resetEpoch: number;
@@ -38,6 +39,18 @@ function formatVis(mi: number): string {
   return `${Math.max(0.1, Math.round(mi * 10) / 10).toFixed(1)} mi`;
 }
 
+/** "7:30 pm" with steady digits and a tight colon (this face's tabular figures come with a digit-wide colon) */
+function ClockText({ time }: { time: string }) {
+  const [hour, rest] = time.split(":");
+  return (
+    <span>
+      {hour}
+      <span className="normal-nums">:</span>
+      {rest}
+    </span>
+  );
+}
+
 function WeatherGlyph({ kind, isDay, size = 13.5 }: { kind: WeatherKind; isDay: boolean; size?: number }) {
   const common = {
     width: size,
@@ -50,7 +63,7 @@ function WeatherGlyph({ kind, isDay, size = 13.5 }: { kind: WeatherKind; isDay: 
     strokeLinejoin: "round" as const,
     "aria-hidden": true,
     focusable: false,
-    className: "shrink-0",
+    className: "shrink-0 self-center",
   };
 
   if (kind === "clear") {
@@ -142,7 +155,8 @@ function WeatherGlyph({ kind, isDay, size = 13.5 }: { kind: WeatherKind; isDay: 
 /**
  * Whisper-minimal bottom-right live San Francisco weather & time glass pill on
  * the developed Golden Gate photograph, with a frosted weather card on hover,
- * focus, or click. Zero timers off-screen or while frozen (?speed=0).
+ * focus, or click. Without a report it is SF's clock and nothing else. Zero
+ * timers off-screen or while frozen (?speed=0).
  */
 export function SfBadge({ weather, visible, active, clock, clockOrigin, resetEpoch, onBadgeHover }: SfBadgeProps) {
   const [pinnedEpoch, setPinnedEpoch] = useState(-1);
@@ -157,42 +171,53 @@ export function SfBadge({ weather, visible, active, clock, clockOrigin, resetEpo
   const open = visible && active && (pinned || hovered || focused);
   const simMs = clock.at > 0 ? clock.at + elapsedMs * clock.speed : 0;
 
-  // synchronize SF local clock once per minute ONLY while visible, on-screen, and running
+  // read SF's clock the moment the pill can be seen, then as each minute turns, ONLY while visible, on-screen, and running
   useEffect(() => {
     if (!visible || !active || clock.speed === 0 || clock.at <= 0) return;
 
-    const sample = () => setElapsedMs(Math.max(0, performance.now() - clockOrigin));
     let timer = 0;
-    const arm = () => {
-      window.clearInterval(timer);
-      timer = 0;
-      if (document.hidden) return;
-      const period = clock.speed > 1 ? 15_000 : 30_000;
-      timer = window.setInterval(sample, period);
+    const tick = () => {
+      const elapsed = Date.now() - clockOrigin; // (below zero if the computer's clock is set back: the scene follows it too)
+      setElapsedMs(elapsed);
+      const toNextMinute = (60_000 - ((clock.at + elapsed * clock.speed) % 60_000)) / clock.speed + 50;
+      // (never more than half a minute ahead: a timer stops while a laptop sleeps, and would wake up late)
+      timer = window.setTimeout(tick, clock.speed > 1 ? 15_000 : Math.min(toNextMinute, 30_000));
     };
-    const onVis = () => {
-      if (!document.hidden) sample();
-      arm();
+    const start = () => {
+      window.clearTimeout(timer);
+      if (!document.hidden) timer = window.setTimeout(tick, 0);
     };
-    arm();
-    document.addEventListener("visibilitychange", onVis);
+    start();
+    document.addEventListener("visibilitychange", start);
     return () => {
-      window.clearInterval(timer);
-      document.removeEventListener("visibilitychange", onVis);
+      window.clearTimeout(timer);
+      document.removeEventListener("visibilitychange", start);
     };
   }, [visible, active, clock.at, clock.speed, clockOrigin]);
+
+  // a report that arrives (or runs out) while the pill is showing changes its width: the new shape fades in,
+  // as the pill first did, instead of jumping
+  const hasWeather = weather !== null;
+  const hadWeather = useRef(hasWeather);
+  useLayoutEffect(() => {
+    if (hadWeather.current === hasWeather) return;
+    hadWeather.current = hasWeather;
+    if (!visible || window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+    rootRef.current?.animate({ opacity: [0, 1] }, { duration: 700, easing: "ease-out" });
+  }, [hasWeather, visible]);
 
   // Escape & outside pointerdown dismissal
   useEffect(() => {
     if (!open) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== "Escape") return;
-      setPinnedEpoch(-1);
-      setHovered(false);
-      setFocused(false);
+      // (first: the pill opens the card when it takes keyboard focus, and Escape has the last word)
       if (rootRef.current?.contains(document.activeElement) && document.activeElement !== btnRef.current) {
         btnRef.current?.focus();
       }
+      setPinnedEpoch(-1);
+      setHovered(false);
+      setFocused(false);
     };
     const onDown = (e: PointerEvent) => {
       if (!rootRef.current?.contains(e.target as Node)) {
@@ -211,8 +236,8 @@ export function SfBadge({ weather, visible, active, clock, clockOrigin, resetEpo
 
   const timeStr = visible && simMs > 0 ? formatSfTime(simMs) : "";
   const zoneStr = visible && simMs > 0 ? formatSfZone(simMs) : "pst";
-  const isDay = simMs > 0 ? sunPosition(simMs).alt > -1 : weather.isDay;
-  const conditionLabel = weather.kind === "clear" ? (isDay ? "clear" : "clear night") : weather.label;
+  const isDay = simMs > 0 ? sunPosition(simMs).alt > -1 : (weather?.isDay ?? true);
+  const conditionLabel = weather?.kind === "clear" ? (isDay ? "clear" : "clear night") : weather?.label;
 
   return (
     <div
@@ -242,80 +267,17 @@ export function SfBadge({ weather, visible, active, clock, clockOrigin, resetEpo
         visible ? "opacity-100" : "pointer-events-none opacity-0"
       }`}
     >
-      {/* expandable frosted weather card growing cleanly upward from bottom-right pill */}
-      <div
-        id={id}
-        role="region"
-        aria-label="San Francisco live weather details"
-        inert={!open}
-        className={`absolute bottom-full right-0 mb-2 w-[216px] max-w-[calc(100vw-1.5rem)] origin-bottom-right rounded-xl bg-zinc-950/76 px-3.5 py-2.5 text-white/95 shadow-[0_0_0_1px_rgb(255_255_255/0.14),0_16px_38px_-12px_rgb(0_0_0/0.55)] backdrop-blur-xl transition-[opacity,transform,filter] duration-[220ms] ease-[cubic-bezier(0.22,1,0.36,1)] ${
-          open
-            ? "translate-y-0 scale-100 opacity-100 blur-0"
-            : "pointer-events-none translate-y-1 scale-[0.95] opacity-0 blur-[2px]"
-        }`}
-      >
-        {/* top line: live dot + san francisco + exact SF time with zone */}
-        <div className="flex items-center justify-between gap-2 text-[11px] leading-4">
-          <span className="inline-flex items-center gap-1.5 font-medium tracking-[0.01em] text-white/90">
-            <span
-              aria-hidden
-              className={`size-[6px] rounded-full ${
-                weather.live
-                  ? "bg-emerald-400/85 shadow-[0_0_6px_rgb(52_211_153/0.65)]"
-                  : "bg-white/40"
-              }`}
-            />
-            <span>san francisco</span>
-          </span>
-          <span className="tabular-nums text-white/60">
-            {timeStr ? `${timeStr} ${zoneStr}` : ""}
-          </span>
-        </div>
-
-        {/* middle line: condition icon + label + temp F (C) */}
-        <div className="mt-1.5 flex items-baseline justify-between gap-2">
-          <span className="inline-flex items-center gap-1.5 text-[13px] leading-5 text-white/95">
-            <WeatherGlyph kind={weather.kind} isDay={isDay} size={14} />
-            <span>{conditionLabel}</span>
-          </span>
-          <span className="shrink-0 tabular-nums">
-            <span className="text-[13px] font-medium text-white">{weather.tempF}°f</span>
-            <span className="ml-1 text-[11px] text-white/55">({weather.tempC}°c)</span>
-          </span>
-        </div>
-
-        {/* bottom micro-meta line: wind + visibility */}
-        <div className="mt-1.5 flex items-center gap-1.5 border-t border-white/10 pt-1.5 text-[11px] leading-4 tabular-nums text-white/65">
-          <span>
-            wind {weather.windMph} mph {weather.windDir}
-          </span>
-          <span aria-hidden className="text-white/35">
-            ·
-          </span>
-          <span>vis {formatVis(weather.visibilityMi)}</span>
-        </div>
-
-        {/* where the scene comes from: usgs terrain and imagery, openstreetmap buildings (odbl asks for this) */}
-        <div className="mt-1.5 text-[10px] leading-[14px] text-white/40">
-          terrain usgs ·{" "}
-          <a
-            href="https://www.openstreetmap.org/copyright"
-            target="_blank"
-            rel="noreferrer"
-            className="underline decoration-white/25 underline-offset-2 transition-colors hover:text-white/70"
-          >
-            © openstreetmap
-          </a>
-        </div>
-      </div>
-
       {/* whisper-minimal resting translucent glass pill */}
       <button
         ref={btnRef}
         type="button"
         aria-expanded={open}
         aria-controls={id}
-        aria-label={`San Francisco weather: ${conditionLabel}, ${weather.tempF} degrees Fahrenheit, ${timeStr}`}
+        aria-label={
+          weather
+            ? `San Francisco weather: ${conditionLabel}, ${weather.tempF} degrees Fahrenheit, ${timeStr}`
+            : `San Francisco time: ${timeStr}`
+        }
         onClick={(e) => {
           e.stopPropagation();
           setFocused(false);
@@ -329,22 +291,101 @@ export function SfBadge({ weather, visible, active, clock, clockOrigin, resetEpo
         onFocus={(e) => {
           if (e.currentTarget.matches(":focus-visible")) setFocused(true);
         }}
-        className="relative inline-flex cursor-pointer items-center gap-1.5 rounded-full bg-zinc-950/32 px-2.5 py-1 text-[12px] leading-4 text-white/95 shadow-[0_0_0_1px_rgb(255_255_255/0.14),0_6px_20px_-6px_rgb(0_0_0/0.35)] backdrop-blur-md transition-[background-color,transform] duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] after:absolute after:-inset-1.5 after:content-[''] hover:bg-zinc-950/46 motion-safe:active:scale-[0.97] focus-visible:shadow-[0_0_0_4px_rgb(255_255_255/0.88)] focus-visible:outline-2 focus-visible:outline-offset-0 focus-visible:outline-zinc-900"
+        // (z: above the open card's shadow)
+        className="relative z-[1] inline-flex cursor-pointer items-center gap-1.5 rounded-full bg-zinc-950/32 px-2.5 py-1 text-[12px] leading-4 text-white/95 shadow-[0_0_0_1px_rgb(255_255_255/0.14),0_6px_20px_-6px_rgb(0_0_0/0.35)] backdrop-blur-md transition-[background-color,transform] duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] after:absolute after:-inset-1.5 after:content-[''] hover:bg-zinc-950/46 motion-safe:active:scale-[0.97] focus-visible:shadow-[0_0_0_4px_rgb(255_255_255/0.88)] focus-visible:outline-2 focus-visible:outline-offset-0 focus-visible:outline-zinc-900"
       >
-        <WeatherGlyph kind={weather.kind} isDay={isDay} size={13.5} />
+        {weather && <WeatherGlyph kind={weather.kind} isDay={isDay} size={13.5} />}
         <span className="tabular-nums">
-          <span>{weather.tempF}°</span>
+          {weather && <span>{weather.tempF}°</span>}
           {timeStr && (
             <>
-              <span aria-hidden className="mx-1 text-white/50">
-                ·
-              </span>
-              <span>{timeStr}</span>
+              {weather && (
+                <span aria-hidden className="mx-1 text-white/50">
+                  ·
+                </span>
+              )}
+              <ClockText time={timeStr} />
               <span className="ml-1 text-white/70">sf</span>
             </>
           )}
         </span>
       </button>
+
+      {/* expandable frosted weather card growing cleanly upward from bottom-right pill. After it in the DOM, so
+          Tab goes from the pill to the credit; the strip under the card bridges the gap, so the pointer can too */}
+      <div
+        id={id}
+        role="region"
+        aria-label={weather ? "San Francisco live weather details" : "San Francisco local time"}
+        inert={!open}
+        className={`absolute bottom-full right-0 mb-2 w-[216px] max-w-[calc(100vw-1.5rem)] origin-bottom-right rounded-xl bg-zinc-950/76 px-3.5 py-2.5 text-white/95 shadow-[0_0_0_1px_rgb(255_255_255/0.14),0_16px_38px_-12px_rgb(0_0_0/0.55)] backdrop-blur-xl transition-[opacity,transform,filter] duration-[220ms] ease-[cubic-bezier(0.22,1,0.36,1)] before:absolute before:inset-x-0 before:top-full before:h-2 before:content-[''] ${
+          open
+            ? "translate-y-0 scale-100 opacity-100 blur-0"
+            : "pointer-events-none translate-y-1 scale-[0.95] opacity-0 blur-[2px]"
+        }`}
+      >
+        {/* top line: live dot + san francisco + exact SF time with zone */}
+        <div className="flex items-center justify-between gap-2 text-[11px] leading-4">
+          <span className="inline-flex items-center gap-1.5 font-medium tracking-[0.01em] text-white/90">
+            <span
+              aria-hidden
+              className={`size-[6px] rounded-full ${
+                weather?.live
+                  ? "bg-emerald-400/85 shadow-[0_0_6px_rgb(52_211_153/0.65)]"
+                  : "bg-white/40"
+              }`}
+            />
+            <span>san francisco</span>
+          </span>
+          <span className="tabular-nums text-white/60">
+            {timeStr && (
+              <>
+                <ClockText time={timeStr} /> {zoneStr}
+              </>
+            )}
+          </span>
+        </div>
+
+        {weather && (
+          <>
+            {/* middle line: condition icon + label + temp F (C) */}
+            <div className="mt-1.5 flex items-baseline justify-between gap-2">
+              <span className="inline-flex items-baseline gap-1.5 text-[13px] leading-5 text-white/95">
+                <WeatherGlyph kind={weather.kind} isDay={isDay} size={14} />
+                <span>{conditionLabel}</span>
+              </span>
+              <span className="shrink-0 tabular-nums">
+                <span className="text-[13px] font-medium text-white">{weather.tempF}°f</span>
+                <span className="ml-1 text-[11px] text-white/55">({weather.tempC}°c)</span>
+              </span>
+            </div>
+
+            {/* bottom micro-meta line: wind + visibility */}
+            <div className="mt-1.5 flex items-center gap-1.5 border-t border-white/10 pt-1.5 text-[11px] leading-4 text-white/65">
+              <span>
+                wind {weather.windMph} mph {weather.windDir}
+              </span>
+              <span aria-hidden className="text-white/35">
+                ·
+              </span>
+              <span>vis {formatVis(weather.visibilityMi)}</span>
+            </div>
+          </>
+        )}
+
+        {/* where the scene comes from: usgs terrain and imagery, openstreetmap buildings (odbl asks for this) */}
+        <div className="mt-1.5 text-[10px] leading-[14px] text-white/60">
+          terrain usgs ·{" "}
+          <a
+            href="https://www.openstreetmap.org/copyright"
+            target="_blank"
+            rel="noreferrer"
+            className="rounded-[2px] underline decoration-white/40 underline-offset-2 transition-colors hover:text-white/90 focus-visible:outline-white/85"
+          >
+            © openstreetmap
+          </a>
+        </div>
+      </div>
     </div>
   );
 }

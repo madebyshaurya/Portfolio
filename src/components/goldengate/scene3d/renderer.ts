@@ -542,7 +542,10 @@ gl_FragColor = vec4(1.0); }`,
   const prevVP = new THREE.Matrix4(), histP = new THREE.Vector3();
   let prevVPOK = false;
   const t0 = performance.now();
-  const simNow = () => clock.at + (performance.now() - t0) * clock.speed;
+  // the scene's instant runs on the wall clock: performance.now() stops while a laptop sleeps, and the light
+  // would wake up hours behind. What moves is paced by performance.now() (t0)
+  const wall0 = Date.now();
+  const simNow = () => clock.at + (Date.now() - wall0) * clock.speed;
   let animT = ((clock.at / 1000) % 3600) + 0.001;
   // a live report describes now: at an ?at= instant hours away, the season's weather stands
   const staleLive = (w: PlaceWeather) => w.live && Math.abs(simNow() - Date.now()) > 3 * 3600e3;
@@ -1242,13 +1245,16 @@ gl_FragColor = vec4(1.0); }`,
     if (!running || still || destroyed) return;
     const now = performance.now();
     if (parked()) {
+      if (pendingCss) fitCanvas();
       render();
       return;
     }
     const due = next;
     next = Math.max(next + 1000 / hzNow(now), now);
     timer = window.setTimeout(loop, next - now);
-    if (!gpuBusy()) renderFenced(due);
+    if (gpuBusy()) return;
+    if (pendingCss) fitCanvas();
+    renderFenced(due);
   };
   const halt = () => {
     if (timer) clearTimeout(timer);
@@ -1268,66 +1274,78 @@ gl_FragColor = vec4(1.0); }`,
     }
   };
 
+  // sizing a canvas clears it to black, so while the loop runs the new size waits for the next
+  // tick and is drawn in the same breath; paused or still, it is drawn at once
+  let pendingCss: { w: number; h: number } | null = null;
+  const fitCanvas = () => {
+    if (!pendingCss) return;
+    const { w: cssW, h: cssH } = pendingCss;
+    pendingCss = null;
+    const phone = cssW < 700;
+    let cs: number, ms: number;
+    if (look === "pixel") {
+      const px = cssH < 300 ? 3 : 4;
+      cs = ms = 1 / px;
+    } else if (phone) {
+      // the canvas at the screen's own pixels (up to 3x), so the grain and the type stay fine; the scene, all of
+      // it seen through a soft lens, at up to 1.6x
+      cs = Math.min(dpr, 3);
+      ms = Math.min(cs, 1.6);
+    } else {
+      // the canvas at the screen's own pixels; the scene at up to 1.25x (the lens softens it far more than that)
+      cs = Math.min(dpr, 2);
+      ms = Math.min(cs, 1.25);
+    }
+    post0.grainPx = cs;
+    if (ggx.includes("lowres")) ms *= 0.5;
+    if (look !== "pixel") ms *= resScale;
+    // keep the main pass under ~3.2 Mpx on a desktop, 2.4 on a phone (very wide screens); dense screens
+    // take 2x multisampling instead of 4x (see hdr)
+    const cap = Math.min(1, Math.sqrt((phone ? 2.4e6 : 3.2e6) / (cssW * ms * cssH * ms)));
+    const w = Math.max(16, Math.round(cssW * cs)), h = Math.max(16, Math.round(cssH * cs));
+    const mw = Math.max(16, Math.round(cssW * ms * cap)), mh = Math.max(16, Math.round(cssH * ms * cap));
+    spec = cameraFor(cssW, cssH);
+    aimCamera();
+    const aspect = cssW / cssH;
+    if (!allNear && (aspect < terrainBand.lo || aspect > terrainBand.hi)) rebuildTerrain(aspect);
+    if (w === W && h === H && mw === MW && mh === MH) return;
+    W = w;
+    H = h;
+    MW = mw;
+    MH = mh;
+    canvas.width = W;
+    canvas.height = H;
+    renderer.setViewport(0, 0, W, H);
+    hdr.setSize(MW, MH);
+    staticRT.setSize(MW, MH);
+    staticDirty = true;
+    fogPass.setSize(MW, MH);
+    refl.setSize(Math.max(16, Math.round(MW / 2)), Math.max(16, Math.round(MH / 2)));
+    water.uniforms.uReflTexel.value.set(1 / refl.width, 1 / refl.height);
+    post.resize(MW, MH);
+    starField.uniforms.uSize.value = Math.max(1.6, 1.5 * ms);
+    reflDirty = true;
+    if (!timer) render();
+  };
+
   const api: Renderer = {
     resize(cssW: number, cssH: number) {
       if (destroyed || cssW < 2 || cssH < 2) return;
-      lastCss = { w: cssW, h: cssH };
-      const phone = cssW < 700;
-      let cs: number, ms: number;
-      if (look === "pixel") {
-        const px = cssH < 300 ? 3 : 4;
-        cs = ms = 1 / px;
-      } else if (phone) {
-        // the canvas at the screen's own pixels (up to 3x), so the grain and the type stay fine; the scene, all of
-        // it seen through a soft lens, at up to 1.6x
-        cs = Math.min(dpr, 3);
-        ms = Math.min(cs, 1.6);
-      } else {
-        // the canvas at the screen's own pixels; the scene at up to 1.25x (the lens softens it far more than that)
-        cs = Math.min(dpr, 2);
-        ms = Math.min(cs, 1.25);
-      }
-      post0.grainPx = cs;
-      if (ggx.includes("lowres")) ms *= 0.5;
-      if (look !== "pixel") ms *= resScale;
-      // keep the main pass under ~3.2 Mpx on a desktop, 2.4 on a phone (very wide screens); dense screens
-      // take 2x multisampling instead of 4x (see hdr)
-      const cap = Math.min(1, Math.sqrt((phone ? 2.4e6 : 3.2e6) / (cssW * ms * cssH * ms)));
-      const w = Math.max(16, Math.round(cssW * cs)), h = Math.max(16, Math.round(cssH * cs));
-      const mw = Math.max(16, Math.round(cssW * ms * cap)), mh = Math.max(16, Math.round(cssH * ms * cap));
-      spec = cameraFor(cssW, cssH);
-      aimCamera();
-      const aspect = cssW / cssH;
-      if (!allNear && (aspect < terrainBand.lo || aspect > terrainBand.hi)) rebuildTerrain(aspect);
-      if (w === W && h === H && mw === MW && mh === MH) return;
-      W = w;
-      H = h;
-      MW = mw;
-      MH = mh;
-      canvas.width = W;
-      canvas.height = H;
-      renderer.setViewport(0, 0, W, H);
-      hdr.setSize(MW, MH);
-      staticRT.setSize(MW, MH);
-      staticDirty = true;
-      fogPass.setSize(MW, MH);
-      refl.setSize(Math.max(16, Math.round(MW / 2)), Math.max(16, Math.round(MH / 2)));
-      water.uniforms.uReflTexel.value.set(1 / refl.width, 1 / refl.height);
-      post.resize(MW, MH);
-      starField.uniforms.uSize.value = Math.max(1.6, 1.5 * ms);
-      reflDirty = true;
-      if (still || !running) render();
+      lastCss = pendingCss = { w: cssW, h: cssH };
+      if (!timer) fitCanvas();
     },
     setRunning(on: boolean) {
       running = on;
-      if (on) kick();
-      else halt();
+      if (on) return kick();
+      halt();
+      fitCanvas();
     },
     setStill(s: boolean) {
       if (s === still && (s || timer || !running)) return;
       still = s;
       if (s) {
         halt();
+        fitCanvas();
         ptrActive = false;
         focusK = 0;
         if (gazeX !== 0 || gazeY !== 0) {
